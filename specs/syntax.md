@@ -133,7 +133,10 @@ x = increment();
 print x;              // 1.000000000000000
 y = increment();
 print y;              // 2.000000000000000
+print counter;        // 2 (closure and outer scope use the same variable)
 ```
+Assigning to an outer `mut` variable without `mut(var)` is an error. If the function is nested,
+every enclosing function up to the declaration needs `mut(var)` too.
 
 #### Higher-Order Functions
 Functions can be passed as arguments and called inside other functions:

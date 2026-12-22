@@ -15,106 +15,83 @@ CodeGen& getCodeGen();
 // Counter for generating unique function names
 static int fnCounter = 0;
 
-// Declare (or get) malloc function in the module
-static llvm::Function* getMalloc(CodeGen& cg) {
-    if (auto* fn = cg.getModule().getFunction("malloc")) return fn;
-    auto* mallocTy = llvm::FunctionType::get(
-        llvm::PointerType::getUnqual(cg.getContext()),
-        {llvm::Type::getInt64Ty(cg.getContext())},
-        /*isVarArg=*/false);
-    return llvm::Function::Create(
-        mallocTy, llvm::Function::ExternalLinkage, "malloc", cg.getModule());
-}
-
-// Recursively collect variable reads and local declaration names from an AST node.
-// AIDEV-NOTE: a nested fn literal contributes its free variables as refs, because the enclosing
-// function must capture them first in order to hand them on.
 static std::vector<std::string> freeRefsOf(const FunctionLiteralAST* fn);
 
-static void collectVarRefsAndDecls(ASTNode* node,
-                                    std::vector<std::string>& refs,
-                                    std::vector<std::string>& decls) {
-    if (!node) return;
-    if (auto* v = dynamic_cast<VariableExprAST*>(node)) {
-        refs.push_back(v->getName());
-        return;
-    }
-    if (dynamic_cast<NumberExprAST*>(node) || dynamic_cast<StringLiteralAST*>(node)) {
-        return;
-    }
-    if (auto* assign = dynamic_cast<AssignmentExprAST*>(node)) {
-        decls.push_back(assign->getVarName());
-        collectVarRefsAndDecls(assign->getValue(), refs, decls);
-        return;
-    }
-    if (auto* bin = dynamic_cast<BinaryExprAST*>(node)) {
-        collectVarRefsAndDecls(bin->getLHS(), refs, decls);
-        collectVarRefsAndDecls(bin->getRHS(), refs, decls);
-        return;
-    }
-    if (auto* un = dynamic_cast<UnaryExprAST*>(node)) {
-        collectVarRefsAndDecls(un->getOperand(), refs, decls);
-        return;
-    }
-    if (auto* cast = dynamic_cast<TypeCastExprAST*>(node)) {
-        collectVarRefsAndDecls(cast->getOperand(), refs, decls);
-        return;
-    }
-    if (auto* call = dynamic_cast<FunctionCallAST*>(node)) {
-        collectVarRefsAndDecls(call->getCallee(), refs, decls);
-        for (const auto& arg : call->getArgs())
-            collectVarRefsAndDecls(arg.get(), refs, decls);
-        return;
-    }
-    if (auto* fn = dynamic_cast<FunctionLiteralAST*>(node)) {
-        for (auto& name : freeRefsOf(fn)) refs.push_back(std::move(name));
-        for (const auto& cap : fn->getCaptures()) refs.push_back(cap.name);
-        return;
-    }
-    if (auto* block = dynamic_cast<BlockAST*>(node)) {
-        for (const auto& stmt : block->getStatements())
-            collectVarRefsAndDecls(stmt.get(), refs, decls);
-        return;
-    }
-    if (auto* print = dynamic_cast<PrintStmtAST*>(node)) {
-        collectVarRefsAndDecls(print->getFormatExpr(), refs, decls);
-        for (const auto& arg : print->getArgs())
-            collectVarRefsAndDecls(arg.get(), refs, decls);
-        return;
-    }
-    if (auto* ret = dynamic_cast<ReturnStmtAST*>(node)) {
-        if (ret->hasValue())
-            collectVarRefsAndDecls(ret->getValue(), refs, decls);
-        return;
-    }
-    if (auto* ifs = dynamic_cast<IfStmtAST*>(node)) {
-        collectVarRefsAndDecls(ifs->getCondition(), refs, decls);
-        collectVarRefsAndDecls(ifs->getThenStmt(), refs, decls);
-        collectVarRefsAndDecls(ifs->getElseStmt(), refs, decls);
-        return;
-    }
-    if (auto* wh = dynamic_cast<WhileStmtAST*>(node)) {
-        collectVarRefsAndDecls(wh->getCondition(), refs, decls);
-        collectVarRefsAndDecls(wh->getBody(), refs, decls);
-        return;
-    }
-}
+namespace {
+// Collects names that are read while no local declaration of them is in scope.
+// AIDEV-NOTE: scopes must mirror type_check.cpp and BlockAST::codegen: a name is local only after its
+// assignment, and only inside that block. Before that, a read refers to the enclosing function.
+class FreeRefCollector {
+public:
+    std::vector<std::string> result; // unique, ordered by first use
 
-// Unique names referenced in fn's body (including nested functions) that are not parameters,
-// explicit mut() captures or local declarations of fn. Ordered by first use.
+    explicit FreeRefCollector(const FunctionLiteralAST* fn) {
+        scopes.emplace_back();
+        for (const auto& p : fn->getParams()) scopes.back().insert(p.name);
+        for (const auto& c : fn->getCaptures()) scopes.back().insert(c.name);
+        visit(fn->getBody());
+    }
+
+private:
+    std::vector<std::set<std::string>> scopes;
+    std::set<std::string> seen;
+
+    void read(const std::string& name) {
+        for (const auto& scope : scopes) {
+            if (scope.count(name)) return;
+        }
+        if (seen.insert(name).second) result.push_back(name);
+    }
+
+    void visit(ASTNode* node) {
+        if (!node) return;
+        if (auto* v = dynamic_cast<VariableExprAST*>(node)) {
+            read(v->getName());
+        } else if (auto* assign = dynamic_cast<AssignmentExprAST*>(node)) {
+            // A recursive function refers to itself, not to an outer variable of the same name
+            auto* fn = dynamic_cast<FunctionLiteralAST*>(assign->getValue());
+            const std::string& name = assign->getVarName();
+            const bool isSelfRef = fn && !assign->isMutableDeclaration() && functionBodyReferencesVar(fn, name);
+            if (isSelfRef) scopes.back().insert(name);
+            visit(assign->getValue());
+            scopes.back().insert(name);
+        } else if (auto* bin = dynamic_cast<BinaryExprAST*>(node)) {
+            visit(bin->getLHS());
+            visit(bin->getRHS());
+        } else if (auto* un = dynamic_cast<UnaryExprAST*>(node)) {
+            visit(un->getOperand());
+        } else if (auto* cast = dynamic_cast<TypeCastExprAST*>(node)) {
+            visit(cast->getOperand());
+        } else if (auto* call = dynamic_cast<FunctionCallAST*>(node)) {
+            visit(call->getCallee());
+            for (const auto& arg : call->getArgs()) visit(arg.get());
+        } else if (auto* fn = dynamic_cast<FunctionLiteralAST*>(node)) {
+            // The enclosing function must capture what a nested function needs, to hand it on
+            for (const auto& name : freeRefsOf(fn)) read(name);
+            for (const auto& cap : fn->getCaptures()) read(cap.name);
+        } else if (auto* block = dynamic_cast<BlockAST*>(node)) {
+            scopes.emplace_back();
+            for (const auto& stmt : block->getStatements()) visit(stmt.get());
+            scopes.pop_back();
+        } else if (auto* print = dynamic_cast<PrintStmtAST*>(node)) {
+            visit(print->getFormatExpr());
+            for (const auto& arg : print->getArgs()) visit(arg.get());
+        } else if (auto* ret = dynamic_cast<ReturnStmtAST*>(node)) {
+            visit(ret->getValue());
+        } else if (auto* ifs = dynamic_cast<IfStmtAST*>(node)) {
+            visit(ifs->getCondition());
+            visit(ifs->getThenStmt());
+            visit(ifs->getElseStmt());
+        } else if (auto* wh = dynamic_cast<WhileStmtAST*>(node)) {
+            visit(wh->getCondition());
+            visit(wh->getBody());
+        }
+    }
+};
+} // namespace
+
 static std::vector<std::string> freeRefsOf(const FunctionLiteralAST* fn) {
-    std::vector<std::string> refs, decls;
-    collectVarRefsAndDecls(fn->getBody(), refs, decls);
-
-    std::set<std::string> skip(decls.begin(), decls.end());
-    for (const auto& p : fn->getParams()) skip.insert(p.name);
-    for (const auto& c : fn->getCaptures()) skip.insert(c.name);
-
-    std::vector<std::string> result;
-    for (const auto& r : refs) {
-        if (skip.insert(r).second) result.push_back(r);
-    }
-    return result;
+    return FreeRefCollector(fn).result;
 }
 
 // Public utility: returns true if varName is a free variable of fn, directly or via a nested function.
@@ -124,8 +101,7 @@ bool functionBodyReferencesVar(const FunctionLiteralAST* fn, const std::string& 
 }
 
 // Compute the ordered list of immutable free variables for a function body.
-// Free vars: referenced in body, NOT in params, NOT in explicit mut() captures,
-// NOT locally declared in body, AND exist in the current outer CodeGen scope.
+// Free vars: see FreeRefCollector, limited to names that exist in the current outer CodeGen scope.
 static std::vector<std::string> computeFreeVars(const FunctionLiteralAST* fn, CodeGen& cg) {
     std::vector<std::string> result;
     for (auto& name : freeRefsOf(fn)) {
@@ -144,11 +120,8 @@ static std::vector<std::string> computeFreeVars(const FunctionLiteralAST* fn, Co
 // All generated LLVM functions take an extra 'ptr env' as their LAST parameter.
 // At call site, the bundle is decoded to recover fn_ptr and env_ptr.
 //
-// Mutable captures: each mutable var gets a separate malloc(8) heap slot shared
-// between the outer scope (initialized once at closure creation) and the closure
-// (reads/writes go through the heap ptr). State persists across closure calls.
-// The sync stack in CodeGen tracks {local_alloca, shared_heap_ptr} pairs so that
-// ReturnStmtAST::codegen() and block fallthrough can sync local state to heap before ret.
+// Mutable captures: the variable itself lives in a malloc(8) heap slot (CodeGen::shareVariable).
+// The outer scope and every closure that captures it read and write that same slot.
 llvm::Value* FunctionLiteralAST::codegen() {
     auto& cg = getCodeGen();
 
@@ -172,29 +145,20 @@ llvm::Value* FunctionLiteralAST::codegen() {
     std::vector<llvm::Value*> capturedValues;
     capturedValues.reserve(N_free);
     for (const auto& varName : freeVars) {
-        auto* alloca = cg.getVariable(varName);
         auto* val = cg.getBuilder().CreateLoad(
-            alloca->getAllocatedType(), alloca, varName + "_snap");
+            cg.getVariableType(varName), cg.getVariable(varName), varName + "_snap");
         capturedValues.push_back(val);
     }
 
-    // Allocate heap slots for mutable captures in the outer scope.
-    // Each heap slot is initialized with the current outer value and serves as
-    // shared storage between the outer scope and all future closure calls.
+    // Heap slots of the mutable captures, shared with the outer scope
     std::vector<llvm::Value*> mutCapturedPtrs;
     mutCapturedPtrs.reserve(N_mut);
     std::vector<llvm::Type*> mutCapturedTypes;
     mutCapturedTypes.reserve(N_mut);
-    auto* mallocFn = getMalloc(cg);
+    auto* mallocFn = cg.getMallocDeclaration();
     for (const auto& cap : captures) {
-        auto* outerAlloca = cg.getVariable(cap.name);
-        auto* outerVal = cg.getBuilder().CreateLoad(
-            outerAlloca->getAllocatedType(), outerAlloca, cap.name + "_outer");
-        auto* heapSize = llvm::ConstantInt::get(llvm::Type::getInt64Ty(cg.getContext()), 8);
-        auto* heapMem = cg.getBuilder().CreateCall(mallocFn, {heapSize}, cap.name + "_mut_heap");
-        cg.getBuilder().CreateStore(outerVal, heapMem);
-        mutCapturedPtrs.push_back(heapMem);
-        mutCapturedTypes.push_back(outerAlloca->getAllocatedType());
+        mutCapturedPtrs.push_back(cg.shareVariable(cap.name));
+        mutCapturedTypes.push_back(cg.getVariableType(cap.name));
     }
 
     // Save current insert point to restore after inner function body generation
@@ -231,7 +195,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
         for (auto& arg : func->args()) {
             if (i < (int)params.size()) {
                 auto* alloca = cg.declareVariable(params[i].name, params[i].is_mutable, params[i].location);
-                cg.getBuilder().CreateStore(&arg, alloca);
+                cg.setInitStore(params[i].name, cg.getBuilder().CreateStore(&arg, alloca));
                 ++i;
             }
         }
@@ -263,11 +227,8 @@ llvm::Value* FunctionLiteralAST::codegen() {
         }
     }
 
-    // Load mutable capture heap ptrs from env, set up local mutable allocas,
-    // and build the sync list for copy-back on return.
-    std::vector<CodeGen::MutCaptureSync> syncList;
+    // Load mutable capture heap ptrs from env and bind the names directly to the shared slots
     if (N_mut > 0 && envArg) {
-        syncList.reserve(N_mut);
         for (int j = 0; j < N_mut; ++j) {
             const auto& cap = captures[j];
             // env[N_free + j] stores the heap ptr as i64 (same 8-byte slot size as double)
@@ -278,17 +239,9 @@ llvm::Value* FunctionLiteralAST::codegen() {
                 llvm::Type::getInt64Ty(cg.getContext()), i64Slot, cap.name + "_heap_i64");
             auto* heapPtr = cg.getBuilder().CreateIntToPtr(
                 heapPtrI64, llvm::PointerType::getUnqual(cg.getContext()), cap.name + "_heap_ptr");
-            // Load current value from heap into a local mutable alloca
-            auto* curVal = cg.getBuilder().CreateLoad(
-                mutCapturedTypes[j], heapPtr, cap.name + "_cur");
-            auto* localAlloca = cg.declareVariable(cap.name, /*is_mutable=*/true, cap.location,
-                                                    mutCapturedTypes[j]);
-            cg.getBuilder().CreateStore(curVal, localAlloca);
-            syncList.push_back({localAlloca, heapPtr});
+            cg.bindVariable(cap.name, heapPtr, mutCapturedTypes[j], /*is_mutable=*/true, cap.location);
         }
     }
-    // Always push (even empty) so ReturnStmtAST syncs the correct function's captures
-    cg.pushMutCaptureSyncs(std::move(syncList));
 
     // AIDEV-NOTE: Self-referential (recursive) function support.
     // If this function literal is being assigned to variable selfRefVar, we reconstruct
@@ -331,8 +284,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
         // Block-style: statements generate code; ReturnStmtAST emits ret directly
         body->codegen();
         if (!cg.getBuilder().GetInsertBlock()->getTerminator()) {
-            // Fallthrough: sync mutable captures then emit implicit ret 0.0
-            cg.emitMutCaptureSyncs();
+            // Fallthrough: implicit ret 0.0
             cg.getBuilder().CreateRet(
                 llvm::ConstantFP::get(cg.getContext(), llvm::APFloat(0.0)));
         }
@@ -341,12 +293,8 @@ llvm::Value* FunctionLiteralAST::codegen() {
     cg.exitScope();
 
     if (bodyVal) {
-        // Expression function: sync mutable captures before emitting ret
-        cg.emitMutCaptureSyncs();
         cg.getBuilder().CreateRet(cg.toFloat(bodyVal));
     }
-
-    cg.popMutCaptureSyncs();
 
     // Restore the caller's insert point
     cg.getBuilder().SetInsertPoint(savedBlock);
@@ -466,8 +414,6 @@ llvm::Value* ReturnStmtAST::codegen() {
     } else {
         retVal = llvm::ConstantFP::get(cg.getContext(), llvm::APFloat(0.0));
     }
-    // Sync mutable captures back to heap before returning
-    cg.emitMutCaptureSyncs();
     cg.getBuilder().CreateRet(retVal);
     return retVal;
 }

@@ -54,22 +54,52 @@ llvm::AllocaInst* CodeGen::declareVariable(const std::string& name, bool is_muta
     llvm::IRBuilder<> tmpB(&function->getEntryBlock(), function->getEntryBlock().begin());
     llvm::AllocaInst* alloca = tmpB.CreateAlloca(type, nullptr, name);
     int scope_level = static_cast<int>(scopes.size()) - 1;
-    scopes.back()[name] = Symbol{name, alloca, is_mutable, true, loc, scope_level};
+    scopes.back()[name] = Symbol{name, alloca, type, is_mutable, true, loc, scope_level};
     return alloca;
 }
 
-llvm::AllocaInst* CodeGen::getVariable(const std::string& name) {
+llvm::Value* CodeGen::getVariable(const std::string& name) {
     for (int i = static_cast<int>(scopes.size()) - 1; i >= 0; --i) {
         auto it = scopes[i].find(name);
-    if (it != scopes[i].end()) return it->second.allocaInst;
+    if (it != scopes[i].end()) return it->second.storage;
     }
     return nullptr;
 }
 
 void CodeGen::setVariable(const std::string& name, llvm::AllocaInst* alloca) {
     int scope_level = static_cast<int>(scopes.size()) - 1;
-    scopes.back()[name] = Symbol{name, alloca, /*is_mutable=*/false, true,
+    scopes.back()[name] = Symbol{name, alloca, alloca->getAllocatedType(), /*is_mutable=*/false, true,
                                  SourceLocation{sourceFileName, 1, 1}, scope_level};
+}
+
+llvm::Type* CodeGen::getVariableType(const std::string& name) const {
+    auto* s = lookupNearestSymbol(name);
+    return s ? s->type : nullptr;
+}
+
+void CodeGen::setInitStore(const std::string& name, llvm::Instruction* store) {
+    scopes.back().at(name).initStore = store;
+}
+
+llvm::Value* CodeGen::shareVariable(const std::string& name) {
+    auto* sym = const_cast<Symbol*>(lookupNearestSymbol(name));
+    if (!sym) return nullptr;
+    auto* alloca = llvm::dyn_cast<llvm::AllocaInst>(sym->storage);
+    if (!alloca) return sym->storage; // already on the heap
+
+    llvm::IRBuilder<> declBuilder(sym->initStore ? sym->initStore : alloca->getNextNode());
+    auto* size = llvm::ConstantInt::get(llvm::Type::getInt64Ty(*context), 8);
+    auto* slot = declBuilder.CreateCall(getMallocDeclaration(), {size}, name + "_shared");
+    alloca->replaceAllUsesWith(slot);
+    alloca->eraseFromParent();
+    sym->storage = slot;
+    return slot;
+}
+
+void CodeGen::bindVariable(const std::string& name, llvm::Value* storage, llvm::Type* type,
+                           bool is_mutable, const SourceLocation& loc) {
+    int scope_level = static_cast<int>(scopes.size()) - 1;
+    scopes.back()[name] = Symbol{name, storage, type, is_mutable, true, loc, scope_level};
 }
 
 void CodeGen::enterScope() {
@@ -120,9 +150,9 @@ bool CodeGen::isCurrentSymbolMutable(const std::string& name) const {
     return s ? s->is_mutable : false;
 }
 
-llvm::AllocaInst* CodeGen::getCurrentAlloca(const std::string& name) const {
+llvm::Value* CodeGen::getCurrentAlloca(const std::string& name) const {
     auto* s = lookupCurrentSymbol(name);
-    return s ? s->allocaInst : nullptr;
+    return s ? s->storage : nullptr;
 }
 
 llvm::Function* CodeGen::getPrintfDeclaration() {
@@ -141,6 +171,13 @@ llvm::Function* CodeGen::getPrintfDeclaration() {
         );
     }
     return printfFunc;
+}
+
+llvm::Function* CodeGen::getMallocDeclaration() {
+    if (auto* fn = module->getFunction("malloc")) return fn;
+    auto* mallocType = llvm::FunctionType::get(
+        llvm::PointerType::getUnqual(*context), {llvm::Type::getInt64Ty(*context)}, /*isVarArg=*/false);
+    return llvm::Function::Create(mallocType, llvm::Function::ExternalLinkage, "malloc", *module);
 }
 
 llvm::Value* CodeGen::toInt(llvm::Value* v) {
@@ -185,23 +222,6 @@ llvm::Value* CodeGen::promoteTo(llvm::Value* v, llvm::Type* target) {
     throw std::runtime_error("cannot assign a value of a different type without an explicit cast");
 }
 
-void CodeGen::pushMutCaptureSyncs(std::vector<MutCaptureSync> syncs) {
-    mutCaptureSyncStack.push_back(std::move(syncs));
-}
-
-void CodeGen::popMutCaptureSyncs() {
-    if (!mutCaptureSyncStack.empty()) mutCaptureSyncStack.pop_back();
-}
-
-void CodeGen::emitMutCaptureSyncs() {
-    if (mutCaptureSyncStack.empty()) return;
-    for (const auto& s : mutCaptureSyncStack.back()) {
-        auto* cur = builder->CreateLoad(
-            s.localAlloca->getAllocatedType(), s.localAlloca, "sync_val");
-        builder->CreateStore(cur, s.sharedPtr);
-    }
-}
-
 void CodeGen::printModule() {
     module->print(llvm::outs(), nullptr);
 }
@@ -237,12 +257,12 @@ llvm::Value* TypeCastExprAST::codegen() {
 }
 
 llvm::Value* VariableExprAST::codegen() {
-    llvm::AllocaInst* alloca = codeGenInstance->getVariable(name);
-    if (!alloca) {
+    llvm::Value* storage = codeGenInstance->getVariable(name);
+    if (!storage) {
     // Propagate as ParseError with identifier location for better diagnostics
     throw ParseError("cannot find value '" + name + "' in this scope", name_location);
     }
-    return codeGenInstance->getBuilder().CreateLoad(alloca->getAllocatedType(), alloca, name);
+    return codeGenInstance->getBuilder().CreateLoad(codeGenInstance->getVariableType(name), storage, name);
 }
 
 llvm::Value* StringLiteralAST::codegen() {
@@ -325,35 +345,36 @@ llvm::Value* AssignmentExprAST::codegen() {
 
     // Determine how to handle binding based on mutability and scope
     const bool isMutDecl = is_mutable_declaration;
-    llvm::AllocaInst* targetAlloca = nullptr;
+    llvm::Value* target = nullptr;
 
     if (isMutDecl) {
         // Explicit mutable declaration: always create a new alloca in current scope
-        targetAlloca = codeGenInstance->declareVariable(varName, /*is_mutable=*/true,
+        target = codeGenInstance->declareVariable(varName, /*is_mutable=*/true,
                         SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, val->getType());
     } else {
         // No 'mut'
         if (codeGenInstance->hasCurrentSymbol(varName) && codeGenInstance->isCurrentSymbolMutable(varName)) {
             // Mutation of existing mutable variable in current scope
-            targetAlloca = codeGenInstance->getCurrentAlloca(varName);
+            target = codeGenInstance->getCurrentAlloca(varName);
         } else if (codeGenInstance->hasCurrentSymbol(varName)) {
             // Shadowing: new immutable binding (redeclare in current scope)
-            targetAlloca = codeGenInstance->declareVariable(varName, /*is_mutable=*/false,
+            target = codeGenInstance->declareVariable(varName, /*is_mutable=*/false,
                             SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, val->getType());
         } else {
             // Not present in current scope. If outer mutable exists, mutate it; otherwise, shadow with new immutable.
             if (codeGenInstance->hasNearestSymbol(varName) && codeGenInstance->isNearestSymbolMutable(varName)) {
-                targetAlloca = codeGenInstance->getNearestAlloca(varName);
+                target = codeGenInstance->getNearestAlloca(varName);
             } else {
-                targetAlloca = codeGenInstance->declareVariable(varName, /*is_mutable=*/false,
+                target = codeGenInstance->declareVariable(varName, /*is_mutable=*/false,
                                 SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, val->getType());
             }
         }
     }
 
     // Existing mutable variables keep their type; the value is promoted to it
-    val = codeGenInstance->promoteTo(val, targetAlloca->getAllocatedType());
-    codeGenInstance->getBuilder().CreateStore(val, targetAlloca);
+    val = codeGenInstance->promoteTo(val, codeGenInstance->getVariableType(varName));
+    auto* store = codeGenInstance->getBuilder().CreateStore(val, target);
+    if (isMutDecl) codeGenInstance->setInitStore(varName, store);
     return val;
 }
 

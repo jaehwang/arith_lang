@@ -17,7 +17,9 @@ private:
         // Enhanced symbol representation with mutability & scope tracking
         struct Symbol {
                 std::string name;
-            llvm::AllocaInst* allocaInst;
+            llvm::Value* storage;      // stack alloca, or heap slot once shared with a closure
+            llvm::Type* type;          // type of the stored value
+            llvm::Instruction* initStore = nullptr; // store that initializes the declaration
                 bool is_mutable;
                 bool is_initialized;
                 SourceLocation declaration_site;
@@ -25,12 +27,13 @@ private:
 
                 Symbol() = default;
             Symbol(const std::string& n,
-                   llvm::AllocaInst* a,
+                   llvm::Value* a,
+                   llvm::Type* t,
                              bool mut = false,
                              bool init = true,
                              SourceLocation loc = {},
                              int scope = 0)
-                : name(n), allocaInst(a), is_mutable(mut), is_initialized(init),
+                : name(n), storage(a), type(t), is_mutable(mut), is_initialized(init),
                             declaration_site(loc), scope_level(scope) {}
         };
 
@@ -38,23 +41,10 @@ private:
         std::vector<std::map<std::string, Symbol>> scopes;
     std::string sourceFileName;
 
-    // AIDEV-NOTE: Mutable capture sync stack — one entry per function being generated.
-    // Each entry is a list of {local_alloca, shared_heap_ptr} pairs. When a return
-    // is emitted, emitMutCaptureSyncs() stores local values back to heap storage so
-    // the shared state persists across closure calls.
-
     // AIDEV-NOTE: Self-referential function support — set to the variable name being assigned
     // to when generating a recursive function literal. FunctionLiteralAST::codegen() reads
     // this to reconstruct the closure self-bundle inside the inner function body.
     std::string pendingSelfRefVar;
-
-public:
-    struct MutCaptureSync {
-        llvm::AllocaInst* localAlloca;  // mutable local alloca inside closure
-        llvm::Value*      sharedPtr;    // pointer to shared 8-byte heap slot
-    };
-private:
-    std::vector<std::vector<MutCaptureSync>> mutCaptureSyncStack;
 
 public:
     CodeGen(const std::string& moduleName, const std::string& sourceFile = "");
@@ -74,8 +64,17 @@ public:
     llvm::AllocaInst* declareVariable(const std::string& name, bool is_mutable,
                                       const SourceLocation& loc = SourceLocation{},
                                       llvm::Type* type = nullptr);
-    // Lookup variable alloca from innermost scope outward
-    llvm::AllocaInst* getVariable(const std::string& name);
+    // Lookup variable storage from innermost scope outward
+    llvm::Value* getVariable(const std::string& name);
+    llvm::Type* getVariableType(const std::string& name) const;
+    // Remember the store that initializes a variable declared in the current scope
+    void setInitStore(const std::string& name, llvm::Instruction* store);
+    // AIDEV-NOTE: moves a mutable variable to the heap so a closure can outlive its frame. The slot
+    // is allocated where the variable is declared, so each loop iteration gets its own.
+    llvm::Value* shareVariable(const std::string& name);
+    // Bind name in the current scope to storage that already exists (a captured heap slot)
+    void bindVariable(const std::string& name, llvm::Value* storage, llvm::Type* type, bool is_mutable,
+                      const SourceLocation& loc);
     // Back-compat setter: sets/overwrites symbol in current scope as immutable
     void setVariable(const std::string& name, llvm::AllocaInst* alloca);
 
@@ -89,17 +88,18 @@ public:
     // Convenience helpers for current scope to avoid exposing Symbol outside
     bool hasCurrentSymbol(const std::string& name) const;
     bool isCurrentSymbolMutable(const std::string& name) const;
-    llvm::AllocaInst* getCurrentAlloca(const std::string& name) const;
+    llvm::Value* getCurrentAlloca(const std::string& name) const;
     // Nearest-scope convenience helpers
     bool hasNearestSymbol(const std::string& name) const { return lookupNearestSymbol(name) != nullptr; }
     bool isNearestSymbolMutable(const std::string& name) const {
         auto* s = lookupNearestSymbol(name); return s ? s->is_mutable : false;
     }
-    llvm::AllocaInst* getNearestAlloca(const std::string& name) const {
-        auto* s = lookupNearestSymbol(name); return s ? s->allocaInst : nullptr;
+    llvm::Value* getNearestAlloca(const std::string& name) const {
+        auto* s = lookupNearestSymbol(name); return s ? s->storage : nullptr;
     }
     
     llvm::Function* getPrintfDeclaration();
+    llvm::Function* getMallocDeclaration();
 
     // AIDEV-NOTE: Value types are identified by LLVM type:
     // i64=Int, double=Float or function value, i1=Bool, ptr=String.
@@ -110,11 +110,6 @@ public:
     // Implicit conversion to a variable's type: widening only (Bool -> Int -> Float)
     llvm::Value* promoteTo(llvm::Value* v, llvm::Type* target);
     
-    // Mutable capture sync stack management
-    void pushMutCaptureSyncs(std::vector<MutCaptureSync> syncs);
-    void popMutCaptureSyncs();
-    void emitMutCaptureSyncs();  // emit stores: local alloca → shared heap, top of stack
-
     // Self-referential function support (for recursive functions)
     void setPendingSelfRefVar(const std::string& name) { pendingSelfRefVar = name; }
     void clearPendingSelfRefVar() { pendingSelfRefVar.clear(); }

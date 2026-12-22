@@ -19,6 +19,9 @@ The ArithLang compiler has **FULLY ACHIEVED** first-class functions and lexical 
 - Function parameters and results stay `float`; captures keep their own type
 - Codegen reads types from LLVM values, so the AST carries no inferred types.
   `src/type_check.cpp` and `src/codegen.cpp` must therefore apply the same promotion rules
+- Variables captured with `mut()` live in one heap slot shared by the outer scope and all closures
+  (`CodeGen::shareVariable`). `FreeRefCollector` in `src/function_codegen.cpp` finds immutable captures
+  and must follow the same scope rules as the type checker
 - Next: typed function parameters and results
 
 ## Update (2026-03-04): First-Class Functions & Closures ✅

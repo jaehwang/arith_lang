@@ -459,7 +459,9 @@ TEST_F(TypedCodeGenTest, ClosureCapturesKeepType) {
     FunctionLiteralAST fn({}, std::move(caps), std::make_unique<BlockAST>(std::move(body)), false, SourceLocation{});
     ASSERT_NE(fn.codegen(), nullptr);
     std::string ir = finish();
-    EXPECT_NE(ir.find("%n_cur = load i64"), std::string::npos);
+    // n is one shared heap slot: written by its declaration, read directly by the closure
+    EXPECT_NE(ir.find("store i64 1, ptr %n_shared"), std::string::npos);
+    EXPECT_NE(ir.find("%n = load i64, ptr %n_heap_ptr"), std::string::npos);
     EXPECT_NE(ir.find("%k_cap = load i1"), std::string::npos);
 }
 

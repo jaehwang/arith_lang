@@ -122,3 +122,12 @@ TEST(TypeCheck, NestedMutCaptureNeedsEnclosingCapture) {
     EXPECT_ACCEPTS("f = fn() { mut c = 0; g = fn() mut(c) { c = c + 1; }; g(); };");
     EXPECT_ACCEPTS("f = fn(mut c) { if (c) { g = fn() mut(c) { c = c + 1; }; g(); } else { } };");
 }
+
+TEST(TypeCheck, AssigningOuterMutableNeedsCapture) {
+    EXPECT_REJECTS("mut x = 0; f = fn() { x = 5; return x; };", "cannot assign to 'x' from inside a function");
+    EXPECT_REJECTS("mut x = 0; f = fn() { if (true) { x = 5; } else { } };", "add 'mut(x)'");
+    EXPECT_ACCEPTS("mut x = 0; f = fn() mut(x) { x = 5; return x; };");
+    EXPECT_ACCEPTS("mut x = 0; f = fn() { mut x = 5; x = 6; return x; };");
+    EXPECT_ACCEPTS("mut x = 0; f = fn(mut x) { x = 5; return x; };");
+    EXPECT_ACCEPTS("x = 0; f = fn() { x = 5; return x; };");
+}

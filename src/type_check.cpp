@@ -325,6 +325,13 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
                     // Not in current scope — check nearest outer binding
                     if (auto* nearest = env.lookup(name)) {
                         if (nearest->is_mutable) {
+                            if (env.isOutsideCurrentFunction(name)) {
+                                throw ParseError(
+                                    "cannot assign to '" + name + "' from inside a function"
+                                    "\nhelp: add 'mut(" + name + ")' after the parameter list to modify it, or use 'mut " +
+                                    name + " = ...' for a new local variable",
+                                    assign->getNameLocation());
+                            }
                             // Cross-scope mutation allowed — enforce type consistency
                             checkMutation(*nearest, rhsInfo, assign);
                         } else if (nearest->is_parameter) {
