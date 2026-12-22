@@ -187,9 +187,15 @@ Token Lexer::handleOperator(char ch, const SourceLocation& startLoc) {
     advance();
     
     switch (ch) {
-        case '+': case '-': case '*': case '/':
+        case '-':
+            if (currentChar == '>') {
+                advance();
+                return Token(TOK_RETURN_TYPE, "->", 0.0, SourceRange{curStart, currentLocation()});
+            }
+            return Token(TOK_MINUS, "-", 0.0, SourceRange{curStart, currentLocation()});
+        case '+': case '*': case '/':
         case '(': case ')': case '{': case '}':
-        case ';': case ',':
+        case ';': case ',': case ':':
             return Token(static_cast<TokenType>(ch), std::string(1, ch), 0.0,
                          SourceRange{curStart, currentLocation()});
         case '=':

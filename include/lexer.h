@@ -35,6 +35,7 @@ enum TokenType {
     TOK_LBRACE = '{',
     TOK_RBRACE = '}',
     TOK_COMMA = ',',
+    TOK_COLON = ':',
     TOK_GT = '>',
     TOK_LT = '<',
     TOK_GTE = -9,
@@ -52,7 +53,8 @@ enum TokenType {
     TOK_DEFAULT = -21,
     TOK_INT = -22,
     TOK_TRUE = -23,
-    TOK_FALSE = -24
+    TOK_FALSE = -24,
+    TOK_RETURN_TYPE = -25  // '->'
 };
 
 struct Token {

@@ -179,6 +179,13 @@ Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
     }
 
     if (auto fnLit = dynamic_cast<FunctionLiteralAST*>(expr)) {
+        // AIDEV-TODO: remove in phase 4 of plans/function-types.md, when annotations take effect
+        const char* unsupported = "type annotations are not supported yet";
+        for (const auto& p : fnLit->getParams()) {
+            if (p.type) throw ParseError(unsupported, p.location);
+        }
+        if (fnLit->getResultType()) throw ParseError(unsupported, fnLit->getFnLocation());
+
         // Check for duplicate parameter names
         std::set<std::string> seenNames;
         for (const auto& p : fnLit->getParams()) {

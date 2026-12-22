@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -24,4 +25,21 @@ struct Type {
 
     bool isFunction() const { return kind == TypeKind::Function; }
     bool isNumeric() const { return kind <= TypeKind::Float; }
+
+    // Written the same way as an annotation, e.g. "fn(int, float) -> bool"
+    std::string toString() const {
+        switch (kind) {
+            case TypeKind::Bool: return "bool";
+            case TypeKind::Int: return "int";
+            case TypeKind::Float: return "float";
+            case TypeKind::String: return "string";
+            case TypeKind::Function: break;
+        }
+        std::string text = "fn(";
+        for (size_t i = 0; i < params.size(); ++i) {
+            if (i > 0) text += ", ";
+            text += params[i].toString();
+        }
+        return text + ") -> " + result->toString();
+    }
 };

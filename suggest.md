@@ -41,7 +41,7 @@
 - **할 일**:
   - [x] 명세 작성 및 리뷰 (`specs/types.md`, `specs/syntax.md`)
   - [x] `ValueType` 열거형을 함수 시그니처를 담는 `Type` 구조체로 교체
-  - [ ] 타입 표기 문법: `fn(n: int) -> int { ... }`, `fn(f: fn(float) -> float, x) => f(x)`
+  - [x] 타입 표기 문법: `fn(n: int) -> int { ... }`, `fn(f: fn(float) -> float, x) => f(x)`
   - [ ] 시그니처 검사와 타입별 코드 생성 (함수 값을 `double` 대신 `ptr`로 전달)
   - [ ] `string` 파라미터와 반환값
   - [ ] README, `memory-bank/` 등 문서 갱신

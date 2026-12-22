@@ -138,6 +138,45 @@ std::unique_ptr<ExprAST> Parser::parseUnaryExpr() {
     return parsePostfixExpr();
 }
 
+// type ::= "int" | "float" | "bool" | "string" | "fn" "(" types? ")" "->" type
+Type Parser::parseType() {
+    if (currentToken.type == TOK_IDENTIFIER) {
+        const std::string name = currentToken.value;
+        Type type;
+        if (name == "int") type = TypeKind::Int;
+        else if (name == "float") type = TypeKind::Float;
+        else if (name == "bool") type = TypeKind::Bool;
+        else if (name == "string") type = TypeKind::String;
+        else errorHere("unknown type '" + name + "'\nhelp: use int, float, bool, string or fn(...) -> ...");
+        getNextToken(); // consume type name
+        return type;
+    }
+
+    if (currentToken.type != TOK_FN)
+        errorHere("Expected a type");
+    getNextToken(); // consume 'fn'
+    if (currentToken.type != TOK_LPAREN)
+        errorHere("Expected '(' after 'fn' in function type");
+    getNextToken(); // consume '('
+
+    std::vector<Type> params;
+    if (currentToken.type != TOK_RPAREN) {
+        params.push_back(parseType());
+        while (currentToken.type == TOK_COMMA) {
+            getNextToken(); // consume ','
+            params.push_back(parseType());
+        }
+    }
+    if (currentToken.type != TOK_RPAREN)
+        errorHere("Expected ')' after parameter types");
+    getNextToken(); // consume ')'
+
+    if (currentToken.type != TOK_RETURN_TYPE)
+        errorHere("Expected '->' and a result type in function type");
+    getNextToken(); // consume '->'
+    return Type::function(std::move(params), parseType());
+}
+
 std::unique_ptr<ExprAST> Parser::parseFunctionLiteral() {
     SourceLocation fnLoc = currentToken.range.start;
     getNextToken(); // consume 'fn'
@@ -146,7 +185,7 @@ std::unique_ptr<ExprAST> Parser::parseFunctionLiteral() {
         errorHere("Expected '(' after 'fn'");
     getNextToken(); // consume '('
 
-    // Parse a single parameter: [mut] identifier
+    // Parse a single parameter: [mut] identifier [: type]
     auto parseOneParam = [&]() -> FunctionParameter {
         bool is_mutable = false;
         if (currentToken.type == TOK_MUT) {
@@ -157,6 +196,10 @@ std::unique_ptr<ExprAST> Parser::parseFunctionLiteral() {
             errorHere("Expected parameter name in function parameter list");
         FunctionParameter p{currentToken.value, is_mutable, currentToken.range.start};
         getNextToken(); // consume identifier
+        if (currentToken.type == TOK_COLON) {
+            getNextToken(); // consume ':'
+            p.type = parseType();
+        }
         return p;
     };
 
@@ -183,6 +226,12 @@ std::unique_ptr<ExprAST> Parser::parseFunctionLiteral() {
     if (currentToken.type == TOK_MUT)
         captures = parseCaptureClause();
 
+    std::optional<Type> resultType;
+    if (currentToken.type == TOK_RETURN_TYPE) {
+        getNextToken(); // consume '->'
+        resultType = parseType();
+    }
+
     if (currentToken.type == TOK_ARROW) {
         getNextToken(); // consume '=>'
 
@@ -194,7 +243,8 @@ std::unique_ptr<ExprAST> Parser::parseFunctionLiteral() {
             std::move(captures),
             std::move(bodyExpr),
             true,
-            fnLoc
+            fnLoc,
+            std::move(resultType)
         );
     } else if (currentToken.type == TOK_LBRACE) {
         functionDepth++;
@@ -205,7 +255,8 @@ std::unique_ptr<ExprAST> Parser::parseFunctionLiteral() {
             std::move(captures),
             std::move(body),
             false,
-            fnLoc
+            fnLoc,
+            std::move(resultType)
         );
     } else {
         errorHere("Expected '=>' or '{' after function parameters");

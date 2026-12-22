@@ -39,6 +39,7 @@ private:
     std::unique_ptr<ExprAST> parseIdentifierExpr();
     std::unique_ptr<ExprAST> parseStringLiteral();
     std::unique_ptr<ExprAST> parseFunctionLiteral();
+    Type parseType();
     std::unique_ptr<ExprAST> parsePostfixExpr();
     std::unique_ptr<ExprAST> parseFunctionCall(std::unique_ptr<ExprAST> callee);
     std::vector<CapturedVariable> parseCaptureClause();

@@ -2,6 +2,7 @@
 #include "../include/lexer.h"
 #include "../include/parser.h"
 #include "../include/type_check.h"
+#include "../include/function_ast.h"
 #include <memory>
 #include <string>
 
@@ -58,6 +59,63 @@ TEST(TypeParser, CastNamesAreNotReserved) {
     EXPECT_ACCEPTS("x = int(3.7); print x;");
     EXPECT_REJECTS("x = int();", "expecting an expression");
     EXPECT_REJECTS("x = int(1, 2);", "Expected ')' after type cast operand");
+}
+
+TEST(TypeLexer, ReadsAnnotationSymbols) {
+    EXPECT_EQ(lexOne(":").type, TOK_COLON);
+    EXPECT_EQ(lexOne("->").type, TOK_RETURN_TYPE);
+    EXPECT_EQ(lexOne("=>").type, TOK_ARROW);
+    EXPECT_EQ(lexOne("- >").type, TOK_MINUS);
+    EXPECT_EQ(lexOne("-1").type, TOK_MINUS);
+}
+
+// Returns the annotations of the function in "f = <src>;", with '_' for a missing one
+static std::string annotationsOf(const std::string& src) {
+    Lexer lexer("f = " + src + ";", "t.k");
+    Parser parser(lexer);
+    auto program = parser.parseProgram();
+    auto* assign = dynamic_cast<AssignmentExprAST*>(program->getStatements().at(0).get());
+    auto* fn = assign ? dynamic_cast<FunctionLiteralAST*>(assign->getValue()) : nullptr;
+    if (!fn) return "not a function";
+    std::string text;
+    for (const auto& p : fn->getParams()) {
+        text += (p.is_mutable ? "mut " : "") + p.name + ":" + (p.type ? p.type->toString() : "_") + " ";
+    }
+    return text + "-> " + (fn->getResultType() ? fn->getResultType()->toString() : "_");
+}
+
+TEST(TypeParser, ReadsFunctionAnnotations) {
+    EXPECT_EQ(annotationsOf("fn(x) => x"), "x:_ -> _");
+    EXPECT_EQ(annotationsOf("fn(n: int) -> int => n"), "n:int -> int");
+    EXPECT_EQ(annotationsOf("fn(mut a: bool, b, s: string) -> float { return b; }"),
+              "mut a:bool b:_ s:string -> float");
+    EXPECT_EQ(annotationsOf("fn() mut(c) -> int { return c; }"), "-> int");
+    EXPECT_EQ(annotationsOf("fn(int: int) => int"), "int:int -> _");
+}
+
+TEST(TypeParser, ReadsFunctionTypes) {
+    EXPECT_EQ(annotationsOf("fn(f: fn() -> int) => f()"), "f:fn() -> int -> _");
+    EXPECT_EQ(annotationsOf("fn(f: fn(fn(int) -> bool, float) -> string, x) => x"),
+              "f:fn(fn(int) -> bool, float) -> string x:_ -> _");
+    // '->' groups to the right
+    EXPECT_EQ(annotationsOf("fn(a) -> fn(int) -> fn(int) -> bool => a"), "a:_ -> fn(int) -> fn(int) -> bool");
+}
+
+TEST(TypeParser, ReportsInvalidAnnotations) {
+    EXPECT_REJECTS("f = fn(x: double) => x;", "unknown type 'double'");
+    EXPECT_REJECTS("f = fn(x:) => x;", "Expected a type");
+    EXPECT_REJECTS("f = fn(x) -> => x;", "Expected a type");
+    EXPECT_REJECTS("f = fn(g: fn) => g;", "Expected '(' after 'fn' in function type");
+    EXPECT_REJECTS("f = fn(g: fn(int)) => g;", "Expected '->'");
+    EXPECT_REJECTS("f = fn(g: fn(int,) -> int) => g;", "Expected a type");
+    EXPECT_REJECTS("f = fn(g: fn(int -> int) => g;", "Expected ')' after parameter types");
+    EXPECT_NE(checkError("x: int = 1;"), "");  // only functions have annotations
+}
+
+TEST(TypeCheck, AnnotationsAreNotSupportedYet) {
+    EXPECT_REJECTS("f = fn(n: int) => n;", "type annotations are not supported yet");
+    EXPECT_REJECTS("f = fn(n) -> int => n;", "type annotations are not supported yet");
+    EXPECT_REJECTS("f = fn(n) -> int { return f(n); };", "type annotations are not supported yet");
 }
 
 TEST(TypeCheck, MutationAllowsWideningOnly) {

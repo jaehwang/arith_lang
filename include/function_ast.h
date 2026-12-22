@@ -3,18 +3,21 @@
 #include <vector>
 #include <string>
 #include <map>
+#include <optional>
 #include "ast.h"
+#include "types.h"
 
 // Forward declarations for LLVM types
 namespace llvm {
     class Function;
 }
 
-// FunctionParameter: a named parameter with optional mutability
+// FunctionParameter: a named parameter with optional mutability and type annotation
 struct FunctionParameter {
     std::string name;
     bool is_mutable;
     SourceLocation location;
+    std::optional<Type> type = std::nullopt;  // empty when not annotated
 };
 
 // CapturedVariable: a variable explicitly captured by a closure
@@ -38,22 +41,24 @@ struct FunctionValue {
     ClosureContext closure_context;
 };
 
-// FunctionLiteralAST: fn(params) => expr  OR  fn(params) mut(vars) { stmts }
+// FunctionLiteralAST: fn(params) => expr  OR  fn(params) mut(vars) -> type { stmts }
 class FunctionLiteralAST : public ExprAST {
     std::vector<FunctionParameter> params;
     std::vector<CapturedVariable> captures;
     std::unique_ptr<ASTNode> body;
     bool is_expression_function;  // true for => form, false for { block } form
     SourceLocation fn_location;
+    std::optional<Type> result_type;  // empty when not annotated
 public:
     FunctionLiteralAST(std::vector<FunctionParameter> params,
                        std::vector<CapturedVariable> captures,
                        std::unique_ptr<ASTNode> body,
                        bool is_expression_function,
-                       SourceLocation loc)
+                       SourceLocation loc,
+                       std::optional<Type> result_type = std::nullopt)
         : params(std::move(params)), captures(std::move(captures)),
           body(std::move(body)), is_expression_function(is_expression_function),
-          fn_location(std::move(loc)) {}
+          fn_location(std::move(loc)), result_type(std::move(result_type)) {}
 
     llvm::Value* codegen() override;
 
@@ -62,6 +67,7 @@ public:
     ASTNode* getBody() const { return body.get(); }
     bool isExpressionFunction() const { return is_expression_function; }
     const SourceLocation& getFnLocation() const { return fn_location; }
+    const std::optional<Type>& getResultType() const { return result_type; }
 };
 
 // FunctionCallAST: callee(arg1, arg2, ...)
