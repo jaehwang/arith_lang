@@ -439,6 +439,14 @@ TEST_F(TypedCodeGenTest, PrintFormats) {
     EXPECT_NE(ir.find("double 2.000000e+00"), std::string::npos);
 }
 
+TEST_F(TypedCodeGenTest, PrintStringVariableHasNoNewline) {
+    Assign("s", std::make_unique<StringLiteralAST>("hi"))->codegen();
+    PrintStmtAST(Var("s")).codegen();
+    std::string ir = finish();
+    EXPECT_NE(ir.find("c\"%s\\00\""), std::string::npos);
+    EXPECT_EQ(ir.find("%s\\0A"), std::string::npos);
+}
+
 TEST_F(TypedCodeGenTest, ClosureCapturesKeepType) {
     Assign("n", I(1), true)->codegen();
     Assign("k", B(true))->codegen();

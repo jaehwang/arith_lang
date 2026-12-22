@@ -491,7 +491,7 @@ llvm::Value* PrintStmtAST::codegen() {
         } else if (formatVal->getType()->isIntegerTy()) {
             format = "%lld\n";
         } else if (formatVal->getType()->isPointerTy()) {
-            format = "%s\n";
+            format = "%s";  // like string literals: no automatic newline
         }
         llvm::Constant* formatStr = builder.CreateGlobalString(format);
         std::vector<llvm::Value*> printfArgs = {formatStr, formatVal};
