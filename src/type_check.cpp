@@ -8,7 +8,7 @@
 #include <vector>
 
 namespace {
-// Function parameters and call results are always Float (see specs/syntax.md).
+// Function parameters and call results are always Float (see specs/types.md).
 enum class ValueType { Bool, Int, Float, String, Function };
 
 // Combined type info returned from inferExprType (type + optional arity for functions)

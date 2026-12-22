@@ -13,7 +13,7 @@ ArithLang은 LLVM을 사용하여 산술 표현식을 실행 가능한 코드로
 - 기본 산술 연산: +, -, *, /
 - 비교 연산: >, <, >=, <=, ==, !=
 - 괄호를 이용한 연산 우선순위 제어
-- 부동소수점 숫자 지원 (15자리 고정밀도)
+- 타입: `int`(64비트 정수), `float`(64비트 실수, 15자리 출력), `bool`, 명시적 변환 `int(x)`, `float(x)`, `bool(x)`
 - 변수: 기본 불변(immutable), `mut`로 가변 선언 및 사용 (예: `x = 1`, `mut i = 0`)
 - **일급 함수 정의 (`fn`)**:
   - 표현식 함수: `add = fn(x, y) => x + y;`
@@ -38,6 +38,7 @@ ArithLang은 LLVM을 사용하여 산술 표현식을 실행 가능한 코드로
 ## Syntax
 
 [Syntax](specs/syntax.md) 문서를 참조하여 ArithLang의 문법을 확인할 수 있습니다.
+[Type System](specs/types.md) 문서에서 타입, 승격 규칙, 형변환을 확인할 수 있습니다.
 [Print Statement Specification](specs/print.md) 문서에서 고급 printf-like 출력 기능의 상세한 명세를 확인할 수 있습니다.
 [`Variable System`](specs/variables.md) 문서에서 불변-기본 변수 시스템과 `mut` 키워드 명세를 확인하세요.
 
@@ -137,9 +138,9 @@ make
 
 **테스트 파일 형식:**
 ```k
-// EXPECTED: 120.000000
-n = 5;
-result = 1;
+// EXPECTED: 120
+mut n = 5;
+mut result = 1;
 while (n > 0) {
     result = result * n;
     n = n - 1;
@@ -191,7 +192,7 @@ lli output.ll
 # 팩토리얼 계산 예제 실행
 $ ./arithc -o factorial.ll tests/k/factorial.k
 $ lli factorial.ll
-120.000000
+120
 ```
 
 ### 비교 연산자
@@ -199,7 +200,7 @@ $ lli factorial.ll
 # 비교 연산 예제 실행
 $ ./arithc -o comparison.ll tests/k/test_comparison.k
 $ lli comparison.ll
-1.000000
+1
 ```
 
 ### 조건문과 반복문
@@ -207,9 +208,9 @@ $ lli comparison.ll
 # while 루프 예제 실행
 $ ./arithc -o while.ll tests/k/test_while.k
 $ lli while.ll
-3.000000
-2.000000
-1.000000
+3
+2
+1
 ```
 
 ### 연산자 우선순위
@@ -217,7 +218,7 @@ $ lli while.ll
 # 우선순위 테스트 예제 실행
 $ ./arithc -o precedence.ll tests/k/test_precedence.k
 $ lli precedence.ll
-1.000000
+1
 ```
 
 ### 고급 Printf 기능
@@ -279,7 +280,7 @@ echo "x=1; print x;" > test.k
 
 # 컴파일 및 실행
 ./arithc -o test.ll test.k && lli test.ll
-# 출력: 1.000000
+# 출력: 1
 ```
 
 ### 방법 2: 네이티브 실행파일 컴파일
@@ -298,7 +299,7 @@ gcc test.s -o test_exec
 
 # 실행
 ./test_exec
-# 출력: 1.000000
+# 출력: 1
 ```
 
 ## 도움말 보기

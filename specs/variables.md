@@ -9,8 +9,8 @@ ArithLang adopts an **immutable-by-default** variable system inspired by Rust an
 - 구현됨 (현재 동작)
     - 기본 불변(immutable) 변수, `mut`로 명시적 가변 선언
     - 섀도잉(shadowing): 새로운 바인딩으로 재정의 가능
-    - 최소 타입 시스템: Number, String
-        - 가변 변수 재할당 시 타입 일치 강제
+    - 타입 시스템: int, float, bool, string, function ([types.md](types.md) 참조)
+        - 가변 변수 재할당 시 첫 값의 타입 유지 (bool -> int -> float 확대만 허용)
         - 섀도잉(새 바인딩) 시 타입 변경 허용
     - 정밀한 소스 위치 포함 진단: file:line:col + 소스 라인 + 캐럿(^) + note/help
     - 미정의 변수 사용 시 정확한 위치로 에러 보고
@@ -279,7 +279,7 @@ main.k:2:1: error: mismatched types
 x = "hello";
 ^
 note: expected due to first assignment: main.k:1:5
-help: expected number, found string
+help: expected int, found string
 ```
 
 ## Implementation Guidelines
@@ -414,7 +414,7 @@ while (i < 10) {
 // EXPECTED_COMPILE: success
 x = 42;
 y = x + 10;
-print y;  // Should print: 52.000000000000000
+print y;  // Should print: 52
 ```
 
 ### 2. Mutation Success
@@ -425,7 +425,7 @@ print y;  // Should print: 52.000000000000000
 mut counter = 0;
 counter = counter + 1;
 counter = counter * 2;
-print counter;  // Should print: 2.000000000000000
+print counter;  // Should print: 2
 ```
 
 ### 3. Immutability Error
@@ -445,7 +445,7 @@ x = 43;
 // EXPECTED_COMPILE: success
 x = 10;
 x = x + 5;  // shadowing creates new x = 15
-print x;    // Should print: 15.000000000000000
+print x;    // Should print: 15
 ```
 
 ### 5. Function Parameters
@@ -472,10 +472,10 @@ x = 100;
     mut y = 10;
     x = 200;  // shadows outer x
     y = 20;   // mutates inner y
-    print x;  // Should print: 200.000000000000000
-    print y;  // Should print: 20.000000000000000
+    print x;  // Should print: 200
+    print y;  // Should print: 20
 }
-print x;      // Should print: 100.000000000000000 (original x)
+print x;      // Should print: 100 (original x)
 ```
 
 ## Integration with Other Language Features

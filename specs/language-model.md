@@ -28,9 +28,10 @@ ArithLang is evolving from a simple arithmetic expression compiler into a **mode
 
 ```k
 // Primitive Types
-number: 42.0                    // Double-precision floating point
+int: 42                         // 64-bit signed integer (see types.md)
+float: 42.0                     // Double-precision floating point
 string: "Hello, World!"         // UTF-8 strings with escape sequences
-boolean: true | false           // Logical values
+bool: true | false              // Logical values
 
 // Composite Types (Future)
 array: [1, 2, 3]               // Homogeneous arrays

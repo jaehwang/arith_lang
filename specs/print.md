@@ -23,9 +23,10 @@ print x * 2;    // Output: 85.000000000000000
 ```
 
 **Output Format:**
-- Fixed precision: 15 decimal places (`%.15f` format)
+- `int`: `42`; `bool`: `true` or `false`
+- `float`: 15 decimal places (`%.15f` format)
 - Automatic newline appended
-- Double precision floating point numbers
+- See [types.md](types.md) for how an expression gets its type
 
 ### Current Limitations
 1. **No string literal support**: `print "Hello";` fails with "Unknown character: '"
@@ -74,7 +75,7 @@ public:
 | `%.Nf` | double | Floating point with N decimal places |
 | `%g` | double | General format (scientific/fixed) |
 | `%e` | double | Scientific notation |
-| `%d` | int | Integer (cast from double) |
+| `%d` | int | 64-bit integer (`float` is truncated, `bool` prints 0 or 1) |
 | `%s` | string | String literal |
 | `%%` | literal | Literal percent sign |
 
@@ -170,7 +171,7 @@ llvm::Value* PrintStmtAST::codegen() {
         llvm::Constant* formatStr = CreateGlobalString("%s");
         return CreateCall(printfFunc, {formatStr, formatVal});
     } else {
-        // Numeric expression - use %.15f format with automatic newline
+        // Float expression - use %.15f with automatic newline (int uses %lld, bool prints true/false)
         llvm::Constant* formatStr = CreateGlobalString("%.15f\n");
         return CreateCall(printfFunc, {formatStr, formatVal});
     }
