@@ -2,6 +2,7 @@
 #include "lexer.h"
 #include "parser.h"
 #include "ast.h"
+#include "function_ast.h"
 #include "codegen.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/IR/Constants.h"
@@ -191,11 +192,15 @@ TEST_F(CodeGenTest, ComparisonOperators) {
         auto value = binExpr->codegen();
         ASSERT_NE(value, nullptr);
         
-        getCodeGen().getBuilder().CreateRet(value);
+        // Comparisons produce Bool (i1)
+        auto* result = llvm::dyn_cast<llvm::ConstantInt>(value);
+        ASSERT_NE(result, nullptr);
+        EXPECT_TRUE(result->getType()->isIntegerTy(1));
+        EXPECT_EQ(result->isOne(), testCase.expected == 1.0);
+        
+        getCodeGen().getBuilder().CreateRet(getCodeGen().toFloat(value));
         
         ASSERT_FALSE(llvm::verifyFunction(*func, &llvm::errs()));
-        
-        // IR generation successful for comparison operators
     }
 }
 
@@ -299,6 +304,173 @@ TEST_F(CodeGenTest, BlockStatementCodegen) {
     ASSERT_FALSE(llvm::verifyFunction(*func, &llvm::errs()));
     
     // IR generation successful
+}
+
+// ---- Int / Float / Bool code generation ----
+
+namespace {
+std::unique_ptr<ExprAST> I(std::int64_t v) { return std::make_unique<IntExprAST>(v); }
+std::unique_ptr<ExprAST> F(double v) { return std::make_unique<NumberExprAST>(v); }
+std::unique_ptr<ExprAST> B(bool v) { return std::make_unique<BoolExprAST>(v); }
+std::unique_ptr<ExprAST> Var(const std::string& n) { return std::make_unique<VariableExprAST>(n); }
+std::unique_ptr<ExprAST> Bin(int op, std::unique_ptr<ExprAST> l, std::unique_ptr<ExprAST> r) {
+    return std::make_unique<BinaryExprAST>(op, std::move(l), std::move(r));
+}
+std::unique_ptr<ExprAST> Cast(CastTarget t, std::unique_ptr<ExprAST> e) {
+    return std::make_unique<TypeCastExprAST>(t, std::move(e));
+}
+std::unique_ptr<ExprAST> Assign(const std::string& n, std::unique_ptr<ExprAST> v, bool mut = false) {
+    return std::make_unique<AssignmentExprAST>(n, std::move(v), mut, AssignmentType::DECLARATION);
+}
+} // namespace
+
+class TypedCodeGenTest : public ::testing::Test {
+protected:
+    llvm::Function* func = nullptr;
+
+    void SetUp() override {
+        initializeCodeGen("typed");
+        auto& cg = getCodeGen();
+        func = llvm::Function::Create(
+            llvm::FunctionType::get(llvm::Type::getVoidTy(cg.getContext()), false),
+            llvm::Function::ExternalLinkage, "test_func", &cg.getModule());
+        cg.getBuilder().SetInsertPoint(llvm::BasicBlock::Create(cg.getContext(), "entry", func));
+    }
+
+    // Finish the function, verify the whole module and return its IR text
+    std::string finish() {
+        getCodeGen().getBuilder().CreateRetVoid();
+        std::string ir;
+        llvm::raw_string_ostream os(ir);
+        EXPECT_FALSE(llvm::verifyModule(getCodeGen().getModule(), &os)) << os.str();
+        ir.clear();
+        getCodeGen().getModule().print(os, nullptr);
+        return os.str();
+    }
+
+    void expectInt(std::unique_ptr<ExprAST> e, std::int64_t expected) {
+        auto* c = llvm::dyn_cast<llvm::ConstantInt>(e->codegen());
+        ASSERT_NE(c, nullptr);
+        EXPECT_TRUE(c->getType()->isIntegerTy(64));
+        EXPECT_EQ(c->getSExtValue(), expected);
+    }
+    void expectBool(std::unique_ptr<ExprAST> e, bool expected) {
+        auto* c = llvm::dyn_cast<llvm::ConstantInt>(e->codegen());
+        ASSERT_NE(c, nullptr);
+        EXPECT_TRUE(c->getType()->isIntegerTy(1));
+        EXPECT_EQ(c->isOne(), expected);
+    }
+    void expectFloat(std::unique_ptr<ExprAST> e, double expected) {
+        auto* c = llvm::dyn_cast<llvm::ConstantFP>(e->codegen());
+        ASSERT_NE(c, nullptr);
+        EXPECT_DOUBLE_EQ(c->getValueAPF().convertToDouble(), expected);
+    }
+};
+
+TEST_F(TypedCodeGenTest, ArithmeticPromotion) {
+    expectInt(Bin('+', I(2), I(3)), 5);
+    expectInt(Bin('-', I(2), I(3)), -1);
+    expectInt(Bin('*', I(3037000500), I(2)), 6074001000);
+    expectInt(Bin('+', B(true), B(true)), 2);
+    expectInt(Bin('+', B(true), I(1)), 2);
+    expectFloat(Bin('+', I(1), F(0.5)), 1.5);
+    expectFloat(Bin('*', F(0.5), B(true)), 0.5);
+}
+
+TEST_F(TypedCodeGenTest, DivisionIsAlwaysFloat) {
+    expectFloat(Bin('/', I(1), I(2)), 0.5);
+    expectFloat(Bin('/', B(true), I(4)), 0.25);
+}
+
+TEST_F(TypedCodeGenTest, UnaryMinus) {
+    expectInt(std::make_unique<UnaryExprAST>('-', I(5)), -5);
+    expectInt(std::make_unique<UnaryExprAST>('-', B(true)), -1);
+    expectFloat(std::make_unique<UnaryExprAST>('-', F(1.5)), -1.5);
+}
+
+TEST_F(TypedCodeGenTest, ComparisonsReturnBool) {
+    expectBool(Bin(TOK_LT, I(-1), I(1)), true);
+    expectBool(Bin(TOK_GT, B(true), B(false)), true);
+    expectBool(Bin(TOK_EQ, I(1), F(1.0)), true);
+    expectBool(Bin(TOK_NEQ, B(true), I(1)), false);
+    // Not representable as double: must be compared as integers
+    expectBool(Bin(TOK_EQ, I(9007199254740993), I(9007199254740992)), false);
+}
+
+TEST_F(TypedCodeGenTest, Casts) {
+    expectInt(Cast(CastTarget::Int, B(true)), 1);
+    expectFloat(Cast(CastTarget::Float, B(true)), 1.0);
+    expectFloat(Cast(CastTarget::Float, I(3)), 3.0);
+    expectBool(Cast(CastTarget::Bool, I(-2)), true);
+    expectBool(Cast(CastTarget::Bool, F(0.0)), false);
+    auto* v = Cast(CastTarget::Int, F(-2.9))->codegen();
+    EXPECT_TRUE(v->getType()->isIntegerTy(64));
+    EXPECT_NE(finish().find("llvm.fptosi.sat.i64.f64"), std::string::npos);
+}
+
+TEST_F(TypedCodeGenTest, VariablesKeepTheirType) {
+    Assign("i", I(1))->codegen();
+    Assign("b", B(true))->codegen();
+    EXPECT_TRUE(Var("i")->codegen()->getType()->isIntegerTy(64));
+    EXPECT_TRUE(Var("b")->codegen()->getType()->isIntegerTy(1));
+    // Assigning Int to a mutable Float promotes; the variable stays Float
+    Assign("f", F(1.0), true)->codegen();
+    EXPECT_TRUE(Assign("f", I(2))->codegen()->getType()->isDoubleTy());
+    EXPECT_TRUE(Var("f")->codegen()->getType()->isDoubleTy());
+    // Narrowing without a cast is rejected
+    Assign("m", I(1), true)->codegen();
+    EXPECT_THROW(Assign("m", F(0.5))->codegen(), std::runtime_error);
+    finish();
+}
+
+TEST_F(TypedCodeGenTest, PrintFormats) {
+    PrintStmtAST(I(42)).codegen();
+    PrintStmtAST(F(0.5)).codegen();
+    PrintStmtAST(B(true)).codegen();
+    std::vector<std::unique_ptr<ExprAST>> args;
+    args.push_back(F(1.5));
+    args.push_back(I(2));
+    PrintStmtAST(std::make_unique<StringLiteralAST>("%d %.2f"), std::move(args)).codegen();
+    std::string ir = finish();
+    EXPECT_NE(ir.find("%lld\\0A"), std::string::npos);
+    EXPECT_NE(ir.find("%.15f\\0A"), std::string::npos);
+    EXPECT_NE(ir.find("true\\00"), std::string::npos);
+    EXPECT_NE(ir.find("%lld %.2f"), std::string::npos);
+    EXPECT_NE(ir.find("double 2.000000e+00"), std::string::npos);
+}
+
+TEST_F(TypedCodeGenTest, ClosureCapturesKeepType) {
+    Assign("n", I(1), true)->codegen();
+    Assign("k", B(true))->codegen();
+    // fn() mut(n) { n = n + 1; return k; }
+    std::vector<std::unique_ptr<ASTNode>> body;
+    body.push_back(Assign("n", Bin('+', Var("n"), I(1))));
+    body.push_back(std::make_unique<ReturnStmtAST>(Var("k"), SourceLocation{}));
+    std::vector<CapturedVariable> caps(1);
+    caps[0].name = "n";
+    FunctionLiteralAST fn({}, std::move(caps), std::make_unique<BlockAST>(std::move(body)), false, SourceLocation{});
+    ASSERT_NE(fn.codegen(), nullptr);
+    std::string ir = finish();
+    EXPECT_NE(ir.find("%n_cur = load i64"), std::string::npos);
+    EXPECT_NE(ir.find("%k_cap = load i1"), std::string::npos);
+}
+
+TEST_F(TypedCodeGenTest, IfWithReturningBranchIsValid) {
+    // fn(x) { if (x) { return 1; } else { x2 = true; } return 2; }
+    auto block = [](std::unique_ptr<ASTNode> n) {
+        std::vector<std::unique_ptr<ASTNode>> v;
+        v.push_back(std::move(n));
+        return std::make_unique<BlockAST>(std::move(v));
+    };
+    std::vector<std::unique_ptr<ASTNode>> body;
+    body.push_back(std::make_unique<IfStmtAST>(
+        Var("x"), block(std::make_unique<ReturnStmtAST>(I(1), SourceLocation{})), block(Assign("x2", B(true)))));
+    body.push_back(std::make_unique<ReturnStmtAST>(I(2), SourceLocation{}));
+    std::vector<FunctionParameter> params(1);
+    params[0].name = "x";
+    FunctionLiteralAST fn(std::move(params), {}, std::make_unique<BlockAST>(std::move(body)), false, SourceLocation{});
+    ASSERT_NE(fn.codegen(), nullptr);
+    finish();
 }
 
 int main(int argc, char **argv) {

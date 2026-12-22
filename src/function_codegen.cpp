@@ -139,13 +139,13 @@ static std::vector<std::string> computeFreeVars(
 // Each function value is a double encoding a ptr to a 2-element i64 bundle:
 //   bundle[0] = LLVM function pointer (as i64)
 //   bundle[1] = env pointer (as i64, 0 = no captures)
-// The env is a heap-allocated array with N_free doubles followed by N_mut i64 ptr values.
-//   env[0..N_free-1]       = immutable free var values (double)
+// The env is a heap-allocated array of 8-byte slots: N_free values, then N_mut i64 ptr values.
+//   env[0..N_free-1]       = immutable free var values, stored with the variable's own type
 //   env[N_free..N_free+N_mut-1] = mutable capture heap ptrs (i64/ptr, 8 bytes each)
 // All generated LLVM functions take an extra 'ptr env' as their LAST parameter.
 // At call site, the bundle is decoded to recover fn_ptr and env_ptr.
 //
-// Mutable captures: each mutable var gets a separate malloc(8) heap double shared
+// Mutable captures: each mutable var gets a separate malloc(8) heap slot shared
 // between the outer scope (initialized once at closure creation) and the closure
 // (reads/writes go through the heap ptr). State persists across closure calls.
 // The sync stack in CodeGen tracks {local_alloca, shared_heap_ptr} pairs so that
@@ -173,24 +173,27 @@ llvm::Value* FunctionLiteralAST::codegen() {
     for (const auto& varName : freeVars) {
         auto* alloca = cg.getVariable(varName);
         auto* val = cg.getBuilder().CreateLoad(
-            llvm::Type::getDoubleTy(cg.getContext()), alloca, varName + "_snap");
+            alloca->getAllocatedType(), alloca, varName + "_snap");
         capturedValues.push_back(val);
     }
 
-    // Allocate heap doubles for mutable captures in the outer scope.
-    // Each heap double is initialized with the current outer value and serves as
+    // Allocate heap slots for mutable captures in the outer scope.
+    // Each heap slot is initialized with the current outer value and serves as
     // shared storage between the outer scope and all future closure calls.
     std::vector<llvm::Value*> mutCapturedPtrs;
     mutCapturedPtrs.reserve(N_mut);
+    std::vector<llvm::Type*> mutCapturedTypes;
+    mutCapturedTypes.reserve(N_mut);
     auto* mallocFn = getMalloc(cg);
     for (const auto& cap : captures) {
         auto* outerAlloca = cg.getVariable(cap.name);
         auto* outerVal = cg.getBuilder().CreateLoad(
-            llvm::Type::getDoubleTy(cg.getContext()), outerAlloca, cap.name + "_outer");
+            outerAlloca->getAllocatedType(), outerAlloca, cap.name + "_outer");
         auto* heapSize = llvm::ConstantInt::get(llvm::Type::getInt64Ty(cg.getContext()), 8);
         auto* heapMem = cg.getBuilder().CreateCall(mallocFn, {heapSize}, cap.name + "_mut_heap");
         cg.getBuilder().CreateStore(outerVal, heapMem);
         mutCapturedPtrs.push_back(heapMem);
+        mutCapturedTypes.push_back(outerAlloca->getAllocatedType());
     }
 
     // Save current insert point to restore after inner function body generation
@@ -251,9 +254,10 @@ llvm::Value* FunctionLiteralAST::codegen() {
                 llvm::Type::getDoubleTy(cg.getContext()), envArg, i,
                 freeVars[i] + "_env_ptr");
             auto* capVal = cg.getBuilder().CreateLoad(
-                llvm::Type::getDoubleTy(cg.getContext()), elemPtr, freeVars[i] + "_cap");
+                capturedValues[i]->getType(), elemPtr, freeVars[i] + "_cap");
             // Declare a local alloca with the same name, shadowing the outer scope
-            auto* capAlloca = cg.declareVariable(freeVars[i], /*is_mutable=*/false, SourceLocation{});
+            auto* capAlloca = cg.declareVariable(freeVars[i], /*is_mutable=*/false, SourceLocation{},
+                                                  capVal->getType());
             cg.getBuilder().CreateStore(capVal, capAlloca);
         }
     }
@@ -275,8 +279,9 @@ llvm::Value* FunctionLiteralAST::codegen() {
                 heapPtrI64, llvm::PointerType::getUnqual(cg.getContext()), cap.name + "_heap_ptr");
             // Load current value from heap into a local mutable alloca
             auto* curVal = cg.getBuilder().CreateLoad(
-                llvm::Type::getDoubleTy(cg.getContext()), heapPtr, cap.name + "_cur");
-            auto* localAlloca = cg.declareVariable(cap.name, /*is_mutable=*/true, cap.location);
+                mutCapturedTypes[j], heapPtr, cap.name + "_cur");
+            auto* localAlloca = cg.declareVariable(cap.name, /*is_mutable=*/true, cap.location,
+                                                    mutCapturedTypes[j]);
             cg.getBuilder().CreateStore(curVal, localAlloca);
             syncList.push_back({localAlloca, heapPtr});
         }
@@ -337,7 +342,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
     if (bodyVal) {
         // Expression function: sync mutable captures before emitting ret
         cg.emitMutCaptureSyncs();
-        cg.getBuilder().CreateRet(bodyVal);
+        cg.getBuilder().CreateRet(cg.toFloat(bodyVal));
     }
 
     cg.popMutCaptureSyncs();
@@ -347,7 +352,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
 
     // --- Build closure bundle in the outer context ---
 
-    // Allocate env array on the heap: N_free doubles + N_mut i64 ptr values (8 bytes each)
+    // Allocate env array on the heap: N_free values + N_mut i64 ptr values (8 bytes each)
     int N_total = N_free + N_mut;
     llvm::Value* envPtrI64;
     if (N_total > 0) {
@@ -356,7 +361,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
             static_cast<uint64_t>(N_total * 8));
         auto* envMem = cg.getBuilder().CreateCall(mallocFn, {envSize}, "env_mem");
 
-        // Store immutable captured doubles at env[0..N_free-1]
+        // Store immutable captured values at env[0..N_free-1]
         for (int i = 0; i < N_free; ++i) {
             auto* elemPtr = cg.getBuilder().CreateConstGEP1_64(
                 llvm::Type::getDoubleTy(cg.getContext()), envMem, i, "env_slot");
@@ -407,6 +412,9 @@ llvm::Value* FunctionCallAST::codegen() {
     // Codegen the callee expression (closure bundle pointer encoded as double)
     llvm::Value* calleeVal = callee->codegen();
     if (!calleeVal) return nullptr;
+    if (!calleeVal->getType()->isDoubleTy()) {
+        throw std::runtime_error("called value is not a function");
+    }
 
     // Decode bundle pointer: double -> i64 -> ptr
     auto* bundlePtrI64 = cg.getBuilder().CreateBitCast(
@@ -434,7 +442,7 @@ llvm::Value* FunctionCallAST::codegen() {
     for (const auto& arg : args) {
         auto* v = arg->codegen();
         if (!v) return nullptr;
-        argValues.push_back(v);
+        argValues.push_back(cg.toFloat(v));  // parameters are always Float
     }
     argValues.push_back(envPtr);  // env pointer is the last argument
 
@@ -453,6 +461,7 @@ llvm::Value* ReturnStmtAST::codegen() {
     if (value) {
         retVal = value->codegen();
         if (!retVal) return nullptr;
+        retVal = cg.toFloat(retVal);  // functions always return Float
     } else {
         retVal = llvm::ConstantFP::get(cg.getContext(), llvm::APFloat(0.0));
     }

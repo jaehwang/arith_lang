@@ -7,6 +7,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/Support/raw_ostream.h"
 #include <stdexcept>
 #include <vector>
@@ -30,7 +31,9 @@ llvm::AllocaInst* CodeGen::createVariable(const std::string& name) {
 }
 
 llvm::AllocaInst* CodeGen::declareVariable(const std::string& name, bool is_mutable,
-                                           const SourceLocation& loc) {
+                                           const SourceLocation& loc,
+                                           llvm::Type* type) {
+    if (!type) type = llvm::Type::getDoubleTy(*context);
     // Ensure we have a valid insertion point and function (unit tests may call without setup)
     llvm::Function* function = nullptr;
     if (auto* insertBB = builder->GetInsertBlock()) {
@@ -49,7 +52,7 @@ llvm::AllocaInst* CodeGen::declareVariable(const std::string& name, bool is_muta
         builder->SetInsertPoint(entryBB);
     }
     llvm::IRBuilder<> tmpB(&function->getEntryBlock(), function->getEntryBlock().begin());
-    llvm::AllocaInst* alloca = tmpB.CreateAlloca(llvm::Type::getDoubleTy(*context), nullptr, name);
+    llvm::AllocaInst* alloca = tmpB.CreateAlloca(type, nullptr, name);
     int scope_level = static_cast<int>(scopes.size()) - 1;
     scopes.back()[name] = Symbol{name, alloca, is_mutable, true, loc, scope_level};
     return alloca;
@@ -140,6 +143,48 @@ llvm::Function* CodeGen::getPrintfDeclaration() {
     return printfFunc;
 }
 
+llvm::Value* CodeGen::toInt(llvm::Value* v) {
+    auto* i64 = llvm::Type::getInt64Ty(*context);
+    auto* ty = v->getType();
+    if (ty == i64) return v;
+    // Bool is unsigned: a signed extension would turn true into -1
+    if (ty->isIntegerTy(1)) return builder->CreateZExt(v, i64, "booltoint");
+    if (ty->isDoubleTy()) {
+        // Plain fptosi is undefined for NaN and out-of-range values
+        return builder->CreateIntrinsic(llvm::Intrinsic::fptosi_sat, {i64, ty}, {v}, nullptr, "floattoint");
+    }
+    throw std::runtime_error("cannot convert string to a number");
+}
+
+llvm::Value* CodeGen::toFloat(llvm::Value* v) {
+    auto* f64 = llvm::Type::getDoubleTy(*context);
+    auto* ty = v->getType();
+    if (ty == f64) return v;
+    if (ty->isIntegerTy(1)) return builder->CreateUIToFP(v, f64, "booltofloat");
+    if (ty->isIntegerTy(64)) return builder->CreateSIToFP(v, f64, "inttofloat");
+    throw std::runtime_error("cannot convert string to a number");
+}
+
+llvm::Value* CodeGen::toBool(llvm::Value* v) {
+    auto* ty = v->getType();
+    if (ty->isIntegerTy(1)) return v;
+    if (ty->isIntegerTy(64)) {
+        return builder->CreateICmpNE(v, llvm::ConstantInt::get(ty, 0), "tobool");
+    }
+    if (ty->isDoubleTy()) {
+        return builder->CreateFCmpONE(v, llvm::ConstantFP::get(ty, 0.0), "tobool");
+    }
+    throw std::runtime_error("cannot convert string to a bool");
+}
+
+llvm::Value* CodeGen::promoteTo(llvm::Value* v, llvm::Type* target) {
+    auto* ty = v->getType();
+    if (ty == target) return v;
+    if (target->isDoubleTy()) return toFloat(v);
+    if (target->isIntegerTy(64) && ty->isIntegerTy(1)) return toInt(v);
+    throw std::runtime_error("cannot assign a value of a different type without an explicit cast");
+}
+
 void CodeGen::pushMutCaptureSyncs(std::vector<MutCaptureSync> syncs) {
     mutCaptureSyncStack.push_back(std::move(syncs));
 }
@@ -152,7 +197,7 @@ void CodeGen::emitMutCaptureSyncs() {
     if (mutCaptureSyncStack.empty()) return;
     for (const auto& s : mutCaptureSyncStack.back()) {
         auto* cur = builder->CreateLoad(
-            llvm::Type::getDoubleTy(*context), s.localAlloca, "sync_val");
+            s.localAlloca->getAllocatedType(), s.localAlloca, "sync_val");
         builder->CreateStore(cur, s.sharedPtr);
     }
 }
@@ -181,7 +226,14 @@ llvm::Value* BoolExprAST::codegen() {
 }
 
 llvm::Value* TypeCastExprAST::codegen() {
-    throw std::runtime_error("type cast codegen not implemented");
+    llvm::Value* v = operand->codegen();
+    if (!v) return nullptr;
+    switch (target) {
+        case CastTarget::Int:   return codeGenInstance->toInt(v);
+        case CastTarget::Float: return codeGenInstance->toFloat(v);
+        case CastTarget::Bool:  return codeGenInstance->toBool(v);
+    }
+    throw std::runtime_error("Invalid cast target");
 }
 
 llvm::Value* VariableExprAST::codegen() {
@@ -190,7 +242,7 @@ llvm::Value* VariableExprAST::codegen() {
     // Propagate as ParseError with identifier location for better diagnostics
     throw ParseError("cannot find value '" + name + "' in this scope", name_location);
     }
-    return codeGenInstance->getBuilder().CreateLoad(llvm::Type::getDoubleTy(codeGenInstance->getContext()), alloca, name);
+    return codeGenInstance->getBuilder().CreateLoad(alloca->getAllocatedType(), alloca, name);
 }
 
 llvm::Value* StringLiteralAST::codegen() {
@@ -203,7 +255,10 @@ llvm::Value* UnaryExprAST::codegen() {
     
     switch (op) {
         case '-':
-            return codeGenInstance->getBuilder().CreateFNeg(operandV, "negtmp");
+            if (operandV->getType()->isDoubleTy()) {
+                return codeGenInstance->getBuilder().CreateFNeg(operandV, "negtmp");
+            }
+            return codeGenInstance->getBuilder().CreateNeg(codeGenInstance->toInt(operandV), "negtmp");
         default:
             throw std::runtime_error("Invalid unary operator");
     }
@@ -214,39 +269,35 @@ llvm::Value* BinaryExprAST::codegen() {
     llvm::Value* r = rhs->codegen();
     if (!l || !r) return nullptr;
     
+    auto& builder = codeGenInstance->getBuilder();
+
+    // Promote operands to a common type. '/' is always a Float division;
+    // Bool operands are promoted to Int so that true > false holds.
+    const bool useFloat = op == '/' || l->getType()->isDoubleTy() || r->getType()->isDoubleTy();
+    l = useFloat ? codeGenInstance->toFloat(l) : codeGenInstance->toInt(l);
+    r = useFloat ? codeGenInstance->toFloat(r) : codeGenInstance->toInt(r);
+
     switch (op) {
         case '+':
-            return codeGenInstance->getBuilder().CreateFAdd(l, r, "addtmp");
+            return useFloat ? builder.CreateFAdd(l, r, "addtmp") : builder.CreateAdd(l, r, "addtmp");
         case '-':
-            return codeGenInstance->getBuilder().CreateFSub(l, r, "subtmp");
+            return useFloat ? builder.CreateFSub(l, r, "subtmp") : builder.CreateSub(l, r, "subtmp");
         case '*':
-            return codeGenInstance->getBuilder().CreateFMul(l, r, "multmp");
+            return useFloat ? builder.CreateFMul(l, r, "multmp") : builder.CreateMul(l, r, "multmp");
         case '/':
-            return codeGenInstance->getBuilder().CreateFDiv(l, r, "divtmp");
-        case TOK_LT: {
-            llvm::Value* cmp = codeGenInstance->getBuilder().CreateFCmpOLT(l, r, "cmptmp");
-            return codeGenInstance->getBuilder().CreateUIToFP(cmp, llvm::Type::getDoubleTy(codeGenInstance->getContext()), "booltmp");
-        }
-        case TOK_LTE: {
-            llvm::Value* cmp = codeGenInstance->getBuilder().CreateFCmpOLE(l, r, "cmptmp");
-            return codeGenInstance->getBuilder().CreateUIToFP(cmp, llvm::Type::getDoubleTy(codeGenInstance->getContext()), "booltmp");
-        }
-        case TOK_GT: {
-            llvm::Value* cmp = codeGenInstance->getBuilder().CreateFCmpOGT(l, r, "cmptmp");
-            return codeGenInstance->getBuilder().CreateUIToFP(cmp, llvm::Type::getDoubleTy(codeGenInstance->getContext()), "booltmp");
-        }
-        case TOK_GTE: {
-            llvm::Value* cmp = codeGenInstance->getBuilder().CreateFCmpOGE(l, r, "cmptmp");
-            return codeGenInstance->getBuilder().CreateUIToFP(cmp, llvm::Type::getDoubleTy(codeGenInstance->getContext()), "booltmp");
-        }
-        case TOK_EQ: {
-            llvm::Value* cmp = codeGenInstance->getBuilder().CreateFCmpOEQ(l, r, "cmptmp");
-            return codeGenInstance->getBuilder().CreateUIToFP(cmp, llvm::Type::getDoubleTy(codeGenInstance->getContext()), "booltmp");
-        }
-        case TOK_NEQ: {
-            llvm::Value* cmp = codeGenInstance->getBuilder().CreateFCmpONE(l, r, "cmptmp");
-            return codeGenInstance->getBuilder().CreateUIToFP(cmp, llvm::Type::getDoubleTy(codeGenInstance->getContext()), "booltmp");
-        }
+            return builder.CreateFDiv(l, r, "divtmp");
+        case TOK_LT:
+            return useFloat ? builder.CreateFCmpOLT(l, r, "cmptmp") : builder.CreateICmpSLT(l, r, "cmptmp");
+        case TOK_LTE:
+            return useFloat ? builder.CreateFCmpOLE(l, r, "cmptmp") : builder.CreateICmpSLE(l, r, "cmptmp");
+        case TOK_GT:
+            return useFloat ? builder.CreateFCmpOGT(l, r, "cmptmp") : builder.CreateICmpSGT(l, r, "cmptmp");
+        case TOK_GTE:
+            return useFloat ? builder.CreateFCmpOGE(l, r, "cmptmp") : builder.CreateICmpSGE(l, r, "cmptmp");
+        case TOK_EQ:
+            return useFloat ? builder.CreateFCmpOEQ(l, r, "cmptmp") : builder.CreateICmpEQ(l, r, "cmptmp");
+        case TOK_NEQ:
+            return useFloat ? builder.CreateFCmpONE(l, r, "cmptmp") : builder.CreateICmpNE(l, r, "cmptmp");
         default:
             throw std::runtime_error("Invalid binary operator");
     }
@@ -279,7 +330,7 @@ llvm::Value* AssignmentExprAST::codegen() {
     if (isMutDecl) {
         // Explicit mutable declaration: always create a new alloca in current scope
         targetAlloca = codeGenInstance->declareVariable(varName, /*is_mutable=*/true,
-                        SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1});
+                        SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, val->getType());
     } else {
         // No 'mut'
         if (codeGenInstance->hasCurrentSymbol(varName) && codeGenInstance->isCurrentSymbolMutable(varName)) {
@@ -288,18 +339,20 @@ llvm::Value* AssignmentExprAST::codegen() {
         } else if (codeGenInstance->hasCurrentSymbol(varName)) {
             // Shadowing: new immutable binding (redeclare in current scope)
             targetAlloca = codeGenInstance->declareVariable(varName, /*is_mutable=*/false,
-                            SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1});
+                            SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, val->getType());
         } else {
             // Not present in current scope. If outer mutable exists, mutate it; otherwise, shadow with new immutable.
             if (codeGenInstance->hasNearestSymbol(varName) && codeGenInstance->isNearestSymbolMutable(varName)) {
                 targetAlloca = codeGenInstance->getNearestAlloca(varName);
             } else {
                 targetAlloca = codeGenInstance->declareVariable(varName, /*is_mutable=*/false,
-                                SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1});
+                                SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, val->getType());
             }
         }
     }
 
+    // Existing mutable variables keep their type; the value is promoted to it
+    val = codeGenInstance->promoteTo(val, targetAlloca->getAllocatedType());
     codeGenInstance->getBuilder().CreateStore(val, targetAlloca);
     return val;
 }
@@ -344,10 +397,8 @@ llvm::Value* PrintStmtAST::codegen() {
                         
                         // Handle type conversions
                         if (formatStr[i + 1] == 'd') {
-                            // Convert double to int
-                            arg = codeGenInstance->getBuilder().CreateFPToSI(
-                                arg, llvm::Type::getInt32Ty(codeGenInstance->getContext()), "dtoi");
-                            processedFormat += "%d";
+                            arg = codeGenInstance->toInt(arg);
+                            processedFormat += "%lld";
                         } else if (formatStr[i + 1] == 's') {
                             // String argument - check if it's a string literal
                             StringLiteralAST* stringArg = dynamic_cast<StringLiteralAST*>(args[argIndex].get());
@@ -357,6 +408,7 @@ llvm::Value* PrintStmtAST::codegen() {
                             processedFormat += "%s";
                         } else {
                             // Floating point formats (f, g, e)
+                            arg = codeGenInstance->toFloat(arg);
                             processedFormat += '%';
                             processedFormat += formatStr[i + 1];
                         }
@@ -379,6 +431,7 @@ llvm::Value* PrintStmtAST::codegen() {
                             if (!arg) return nullptr;
                             
                             // Copy the entire format specifier
+                            arg = codeGenInstance->toFloat(arg);
                             processedFormat += formatStr.substr(i, j - i + 1);
                             printfArgs.push_back(arg);
                             argIndex++;
@@ -428,23 +481,37 @@ llvm::Value* PrintStmtAST::codegen() {
         std::vector<llvm::Value*> printfArgs = {formatStr, processedStringVal};
         return codeGenInstance->getBuilder().CreateCall(printfFunc, printfArgs, "printfcall");
     } else {
-        // Numeric expression - use high precision format
-        llvm::Constant* formatStr = codeGenInstance->getBuilder().CreateGlobalString("%.15f\n");
+        // Expression - pick the format from the value type (Float uses high precision)
+        auto& builder = codeGenInstance->getBuilder();
+        const char* format = "%.15f\n";
+        if (formatVal->getType()->isIntegerTy(1)) {
+            formatVal = builder.CreateSelect(formatVal, builder.CreateGlobalString("true"),
+                                             builder.CreateGlobalString("false"), "boolstr");
+            format = "%s\n";
+        } else if (formatVal->getType()->isIntegerTy()) {
+            format = "%lld\n";
+        } else if (formatVal->getType()->isPointerTy()) {
+            format = "%s\n";
+        }
+        llvm::Constant* formatStr = builder.CreateGlobalString(format);
         std::vector<llvm::Value*> printfArgs = {formatStr, formatVal};
         return codeGenInstance->getBuilder().CreateCall(printfFunc, printfArgs, "printfcall");
     }
+}
+
+// Value of an if branch as a double for the merge PHI. Statement results without a numeric
+// meaning (strings, printf's i32) become 0.0.
+static llvm::Value* statementValueAsFloat(llvm::Value* v) {
+    auto* ty = v->getType();
+    if (ty->isDoubleTy() || ty->isIntegerTy(1) || ty->isIntegerTy(64)) return codeGenInstance->toFloat(v);
+    return llvm::ConstantFP::get(codeGenInstance->getContext(), llvm::APFloat(0.0));
 }
 
 llvm::Value* IfStmtAST::codegen() {
     llvm::Value* condV = condition->codegen();
     if (!condV) return nullptr;
     
-    // Convert condition to boolean by comparing with 0.0
-    condV = codeGenInstance->getBuilder().CreateFCmpONE(
-        condV, 
-        llvm::ConstantFP::get(codeGenInstance->getContext(), llvm::APFloat(0.0)), 
-        "ifcond"
-    );
+    condV = codeGenInstance->toBool(condV);
     
     llvm::Function* function = codeGenInstance->getBuilder().GetInsertBlock()->getParent();
     
@@ -460,17 +527,13 @@ llvm::Value* IfStmtAST::codegen() {
     llvm::Value* thenV = thenStmt->codegen();
     if (!thenV) return nullptr;
     
-    // Convert to double if needed
-    if (thenV->getType()->isIntegerTy()) {
-        thenV = codeGenInstance->getBuilder().CreateSIToFP(
-            thenV, 
-            llvm::Type::getDoubleTy(codeGenInstance->getContext()), 
-            "int2double"
-        );
-    }
-    
-    codeGenInstance->getBuilder().CreateBr(mergeBB);
+    // AIDEV-NOTE: a branch that already returned must not reach mergeBB or its PHI
     thenBB = codeGenInstance->getBuilder().GetInsertBlock();
+    const bool thenFallsThrough = !thenBB->getTerminator();
+    if (thenFallsThrough) {
+        thenV = statementValueAsFloat(thenV);
+        codeGenInstance->getBuilder().CreateBr(mergeBB);
+    }
     
     // Emit else block
     function->insert(function->end(), elseBB);
@@ -480,31 +543,31 @@ llvm::Value* IfStmtAST::codegen() {
     if (elseStmt) {
         elseV = elseStmt->codegen();
         if (!elseV) return nullptr;
-        
-        // Convert to double if needed
-        if (elseV->getType()->isIntegerTy()) {
-            elseV = codeGenInstance->getBuilder().CreateSIToFP(
-                elseV, 
-                llvm::Type::getDoubleTy(codeGenInstance->getContext()), 
-                "int2double"
-            );
-        }
     } else {
         elseV = llvm::ConstantFP::get(codeGenInstance->getContext(), llvm::APFloat(0.0));
     }
     
-    codeGenInstance->getBuilder().CreateBr(mergeBB);
     elseBB = codeGenInstance->getBuilder().GetInsertBlock();
+    const bool elseFallsThrough = !elseBB->getTerminator();
+    if (elseFallsThrough) {
+        elseV = statementValueAsFloat(elseV);
+        codeGenInstance->getBuilder().CreateBr(mergeBB);
+    }
     
     // Emit merge block
     function->insert(function->end(), mergeBB);
     codeGenInstance->getBuilder().SetInsertPoint(mergeBB);
     
+    if (!thenFallsThrough && !elseFallsThrough) {
+        // Unreachable merge block: a PHI without predecessors is not valid IR text
+        return llvm::ConstantFP::get(codeGenInstance->getContext(), llvm::APFloat(0.0));
+    }
+
     llvm::PHINode* pn = codeGenInstance->getBuilder().CreatePHI(
         llvm::Type::getDoubleTy(codeGenInstance->getContext()), 2, "iftmp"
     );
-    pn->addIncoming(thenV, thenBB);
-    pn->addIncoming(elseV, elseBB);
+    if (thenFallsThrough) pn->addIncoming(thenV, thenBB);
+    if (elseFallsThrough) pn->addIncoming(elseV, elseBB);
     
     return pn;
 }
@@ -525,12 +588,7 @@ llvm::Value* WhileStmtAST::codegen() {
     llvm::Value* condV = condition->codegen();
     if (!condV) return nullptr;
     
-    // Convert condition to boolean by comparing with 0.0
-    condV = codeGenInstance->getBuilder().CreateFCmpONE(
-        condV, 
-        llvm::ConstantFP::get(codeGenInstance->getContext(), llvm::APFloat(0.0)), 
-        "loopcond"
-    );
+    condV = codeGenInstance->toBool(condV);
     
     codeGenInstance->getBuilder().CreateCondBr(condV, loopBB, afterBB);
     
@@ -541,8 +599,10 @@ llvm::Value* WhileStmtAST::codegen() {
     llvm::Value* bodyV = body->codegen();
     if (!bodyV) return nullptr;
     
-    // Jump back to condition
-    codeGenInstance->getBuilder().CreateBr(condBB);
+    // Jump back to condition unless the body already returned
+    if (!codeGenInstance->getBuilder().GetInsertBlock()->getTerminator()) {
+        codeGenInstance->getBuilder().CreateBr(condBB);
+    }
     
     // Emit after loop block
     function->insert(function->end(), afterBB);

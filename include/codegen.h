@@ -50,8 +50,8 @@ private:
 
 public:
     struct MutCaptureSync {
-        llvm::AllocaInst* localAlloca;  // mutable local double alloca inside closure
-        llvm::Value*      sharedPtr;    // pointer to shared heap double
+        llvm::AllocaInst* localAlloca;  // mutable local alloca inside closure
+        llvm::Value*      sharedPtr;    // pointer to shared 8-byte heap slot
     };
 private:
     std::vector<std::vector<MutCaptureSync>> mutCaptureSyncStack;
@@ -70,9 +70,10 @@ public:
     // Variable APIs (enhanced)
     // Back-compat: createVariable declares an immutable variable in the current scope
     llvm::AllocaInst* createVariable(const std::string& name);
-    // Declare variable with explicit mutability and location
+    // Declare variable with explicit mutability and location; type defaults to double (Float)
     llvm::AllocaInst* declareVariable(const std::string& name, bool is_mutable,
-                                      const SourceLocation& loc = SourceLocation{});
+                                      const SourceLocation& loc = SourceLocation{},
+                                      llvm::Type* type = nullptr);
     // Lookup variable alloca from innermost scope outward
     llvm::AllocaInst* getVariable(const std::string& name);
     // Back-compat setter: sets/overwrites symbol in current scope as immutable
@@ -99,6 +100,15 @@ public:
     }
     
     llvm::Function* getPrintfDeclaration();
+
+    // AIDEV-NOTE: Value types are identified by LLVM type:
+    // i64=Int, double=Float or function value, i1=Bool, ptr=String.
+    // Conversions throw std::runtime_error for non-numeric (String) values.
+    llvm::Value* toInt(llvm::Value* v);    // Bool: 0/1, Float: truncate toward zero (saturating)
+    llvm::Value* toFloat(llvm::Value* v);  // Bool: 0.0/1.0
+    llvm::Value* toBool(llvm::Value* v);   // v != 0
+    // Implicit conversion to a variable's type: widening only (Bool -> Int -> Float)
+    llvm::Value* promoteTo(llvm::Value* v, llvm::Type* target);
     
     // Mutable capture sync stack management
     void pushMutCaptureSyncs(std::vector<MutCaptureSync> syncs);
