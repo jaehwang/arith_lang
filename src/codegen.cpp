@@ -439,10 +439,9 @@ llvm::Value* PrintStmtAST::codegen() {
                             arg = codeGenInstance->toInt(arg);
                             processedFormat += "%lld";
                         } else if (formatStr[i + 1] == 's') {
-                            // String argument - check if it's a string literal
-                            StringLiteralAST* stringArg = dynamic_cast<StringLiteralAST*>(args[argIndex].get());
-                            if (!stringArg) {
-                                throw std::runtime_error("%s format specifier requires string literal argument");
+                            // A ptr is a string here: the type checker rejects function values in print
+                            if (!arg->getType()->isPointerTy()) {
+                                throw std::runtime_error("%s format specifier requires a string argument");
                             }
                             processedFormat += "%s";
                         } else {

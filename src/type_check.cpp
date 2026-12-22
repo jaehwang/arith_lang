@@ -133,15 +133,6 @@ void rejectFunction(const Type& type, const char* message, const SourceLocation&
     if (type.isFunction()) throw ParseError(message, loc);
 }
 
-// AIDEV-TODO: remove in phase 5 of plans/function-types.md, when functions accept strings
-bool usesString(const Type& type) {
-    if (!type.isFunction()) return type.kind == TypeKind::String;
-    for (const auto& p : type.params) {
-        if (usesString(p)) return true;
-    }
-    return usesString(*type.result);
-}
-
 // True if every path through node ends in a return. A loop is always assumed to end.
 bool alwaysReturns(ASTNode* node) {
     if (dynamic_cast<ReturnStmtAST*>(node)) return true;
@@ -178,8 +169,11 @@ Type resolveResultType(const FunctionLiteralAST* fn, const Returns& returns, boo
         for (const auto& v : returns.values) {
             if (isAssignable(result, v.type)) continue;
             if (!isAssignable(v.type, result)) {
-                throw ParseError("function returns values of different types\nhelp: found " + result.toString() +
-                                     " and " + v.type.toString(), v.loc);
+                std::string msg = "function returns values of different types\nhelp: found " + result.toString() +
+                                  " and " + v.type.toString();
+                // The recursive call itself was assumed to be a float
+                if (isRecursive) msg += "; a recursive function may need '-> type' before its body";
+                throw ParseError(msg, v.loc);
             }
             result = v.type;
         }
@@ -281,9 +275,6 @@ Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
 
 // isRecursive: the body refers to the variable the function is being assigned to
 Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::string& filename, bool isRecursive) {
-    if (usesString(fnLit->getSignature())) {
-        throw ParseError("string parameters and results are not supported yet", fnLit->getFnLocation());
-    }
     if (isRecursive && hasAnnotatedParam(fnLit) && !fnLit->getResultType()) {
         throw ParseError("recursive function needs a result type"
                          "\nhelp: add '-> type' before the function body", fnLit->getFnLocation());
@@ -337,7 +328,6 @@ Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::strin
     auto* bodyExpr = dynamic_cast<ExprAST*>(fnLit->getBody());
     if (bodyExpr && !dynamic_cast<AssignmentExprAST*>(bodyExpr)) {
         Type type = inferExprType(bodyExpr, env, filename);
-        rejectString(type, "function cannot return a string", fnLit->getFnLocation());
         env.returns().values.push_back({std::move(type), fnLit->getFnLocation()});
     } else {
         typeCheckNode(fnLit->getBody(), env, filename);
@@ -370,7 +360,6 @@ Type inferCallType(FunctionCallAST* call, TypeEnv& env, const std::string& filen
     }
     for (size_t i = 0; i < args.size(); ++i) {
         Type arg = inferExprType(args[i].get(), env, filename);
-        rejectString(arg, "string cannot be passed to a function", call->getCallLocation());
         if (!isAssignable(callee.params[i], arg)) {
             throw ParseError("mismatched types in argument " + std::to_string(i + 1) +
                                  mismatchHelp(callee.params[i], arg), call->getCallLocation());
@@ -521,7 +510,6 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
     if (auto ret = dynamic_cast<ReturnStmtAST*>(node)) {
         if (ret->hasValue()) {
             Type type = inferExprType(ret->getValue(), env, filename);
-            rejectString(type, "function cannot return a string", ret->getReturnLocation());
             env.returns().values.push_back({std::move(type), ret->getReturnLocation()});
         } else {
             env.returns().withoutValue = ret->getReturnLocation();

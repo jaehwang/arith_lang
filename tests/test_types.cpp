@@ -185,10 +185,19 @@ TEST(FunctionTypes, FunctionValuesAreNotNumbers) {
     EXPECT_REJECTS("f = fn(x) => x; print \"%f\", f;", "cannot print a function");
 }
 
-TEST(FunctionTypes, StringsAreNotSupportedYet) {
-    EXPECT_REJECTS("f = fn(s: string) => 1;", "string parameters and results are not supported yet");
-    EXPECT_REJECTS("f = fn(g: fn() -> string) => 1;", "string parameters and results are not supported yet");
-    EXPECT_REJECTS("f = fn() -> string => \"a\";", "string parameters and results are not supported yet");
+TEST(FunctionTypes, AcceptsStrings) {
+    EXPECT_ACCEPTS("f = fn(s: string) => s; mut t = \"a\"; t = f(\"b\");");
+    EXPECT_ACCEPTS("f = fn(g: fn() -> string) -> string => g(); print f(fn() => \"a\");");
+    EXPECT_ACCEPTS("s = \"a\"; f = fn(x) { return s; }; print f(1);");
+    EXPECT_REJECTS("f = fn(x) => x; f(\"s\");", "expected float, found string");
+    EXPECT_REJECTS("f = fn(s: string) => s; f(1);", "expected string, found int");
+    EXPECT_REJECTS("f = fn() -> string => 1;", "expected string, found int");
+    EXPECT_REJECTS("f = fn(s: string) => s + 1;", "String literal cannot be used in binary operation");
+    EXPECT_REJECTS("f = fn(x) { if (x) { return \"a\"; } else { return 1; } };", "found string and int");
+    EXPECT_REJECTS("f = fn(x) { if (x) { return \"a\"; } else { } };", "must return a value of type string on every path");
+    EXPECT_REJECTS("f = fn(x) { if (x) { return f(0); } else { return \"a\"; } };",
+                   "a recursive function may need '-> type'");
+    EXPECT_REJECTS("f = fn(x) { y = f(0); return \"a\"; };", "add '-> string'");
 }
 
 TEST(TypeCheck, MutationAllowsWideningOnly) {
@@ -232,9 +241,6 @@ TEST(TypeCheck, CastsRejectNonNumericOperands) {
 }
 
 TEST(TypeCheck, RejectsStringsWhereNumbersAreRequired) {
-    EXPECT_REJECTS("f = fn(x) => x; f(\"s\");", "string cannot be passed to a function");
-    EXPECT_REJECTS("f = fn(x) => \"s\";", "function cannot return a string");
-    EXPECT_REJECTS("s = \"a\"; f = fn(x) { return s; };", "function cannot return a string");
     EXPECT_REJECTS("if (\"s\") { print 1; } else { print 2; }", "condition cannot be a string");
     EXPECT_REJECTS("while (\"s\") { print 1; }", "condition cannot be a string");
 }

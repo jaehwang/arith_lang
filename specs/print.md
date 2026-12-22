@@ -76,7 +76,7 @@ public:
 | `%g` | double | General format (scientific/fixed) |
 | `%e` | double | Scientific notation |
 | `%d` | int | 64-bit integer (`float` is truncated, `bool` prints 0 or 1) |
-| `%s` | string | String literal |
+| `%s` | string | Any string value |
 | `%%` | literal | Literal percent sign |
 
 #### Examples

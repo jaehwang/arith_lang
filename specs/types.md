@@ -59,9 +59,6 @@ Declare `mut n = 0.0;`, or convert with `n = int(n + 0.5);`.
 
 ## Functions
 
-> **Status:** implemented, except that functions cannot take or return strings yet;
-> see [the plan](../plans/function-types.md).
-
 ### Annotations
 
 Parameters and results can have a type. Annotations are optional and exist only on functions.
