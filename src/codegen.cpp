@@ -172,6 +172,18 @@ llvm::Value* NumberExprAST::codegen() {
     return llvm::ConstantFP::get(codeGenInstance->getContext(), llvm::APFloat(val));
 }
 
+llvm::Value* IntExprAST::codegen() {
+    return llvm::ConstantInt::getSigned(llvm::Type::getInt64Ty(codeGenInstance->getContext()), val);
+}
+
+llvm::Value* BoolExprAST::codegen() {
+    return llvm::ConstantInt::getBool(codeGenInstance->getContext(), val);
+}
+
+llvm::Value* TypeCastExprAST::codegen() {
+    throw std::runtime_error("type cast codegen not implemented");
+}
+
 llvm::Value* VariableExprAST::codegen() {
     llvm::AllocaInst* alloca = codeGenInstance->getVariable(name);
     if (!alloca) {

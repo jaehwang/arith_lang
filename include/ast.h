@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <memory>
 #include <vector>
 #include <string>
@@ -26,6 +27,7 @@ public:
     virtual ~ExprAST() = default;
 };
 
+// AIDEV-NOTE: NumberExprAST is the Float (double) literal; integer literals use IntExprAST.
 class NumberExprAST : public ExprAST {
     double val;
     SourceLocation literal_location; // location of number literal for diagnostics
@@ -35,6 +37,44 @@ public:
     llvm::Value* codegen() override;
     double getValue() const { return val; }
     const SourceLocation& getLiteralLocation() const { return literal_location; }
+};
+
+// Int literal (64-bit signed)
+class IntExprAST : public ExprAST {
+    std::int64_t val;
+    SourceLocation literal_location;
+public:
+    IntExprAST(std::int64_t val, SourceLocation loc = {}) : val(val), literal_location(std::move(loc)) {}
+    llvm::Value* codegen() override;
+    std::int64_t getValue() const { return val; }
+    const SourceLocation& getLiteralLocation() const { return literal_location; }
+};
+
+// Bool literal: true / false
+class BoolExprAST : public ExprAST {
+    bool val;
+    SourceLocation literal_location;
+public:
+    BoolExprAST(bool val, SourceLocation loc = {}) : val(val), literal_location(std::move(loc)) {}
+    llvm::Value* codegen() override;
+    bool getValue() const { return val; }
+    const SourceLocation& getLiteralLocation() const { return literal_location; }
+};
+
+enum class CastTarget { Int, Float, Bool };
+
+// Explicit conversion: int(x), float(x), bool(x)
+class TypeCastExprAST : public ExprAST {
+    CastTarget target;
+    std::unique_ptr<ExprAST> operand;
+    SourceLocation cast_location; // location of the type name for diagnostics
+public:
+    TypeCastExprAST(CastTarget target, std::unique_ptr<ExprAST> operand, SourceLocation loc = {})
+        : target(target), operand(std::move(operand)), cast_location(std::move(loc)) {}
+    llvm::Value* codegen() override;
+    CastTarget getTarget() const { return target; }
+    ExprAST* getOperand() const { return operand.get(); }
+    const SourceLocation& getCastLocation() const { return cast_location; }
 };
 
 class VariableExprAST : public ExprAST {

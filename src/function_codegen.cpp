@@ -52,6 +52,10 @@ static void collectVarRefsAndDecls(ASTNode* node,
         collectVarRefsAndDecls(un->getOperand(), refs, decls);
         return;
     }
+    if (auto* cast = dynamic_cast<TypeCastExprAST*>(node)) {
+        collectVarRefsAndDecls(cast->getOperand(), refs, decls);
+        return;
+    }
     if (auto* call = dynamic_cast<FunctionCallAST*>(node)) {
         collectVarRefsAndDecls(call->getCallee(), refs, decls);
         for (const auto& arg : call->getArgs())
