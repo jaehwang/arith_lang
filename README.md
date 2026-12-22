@@ -245,33 +245,17 @@ Progress: % complete
 
 생성된 LLVM IR을 실제로 실행할 수 있습니다:
 
-### 📝 주의사항: main 함수에 대해
+### 📝 참고: main 함수에 대해
 
-ArithLang이 생성하는 `main` 함수는 표준 C/C++의 `main` 함수와 다릅니다:
-
-| 구분 | ArithLang | 표준 C/C++ |
-|------|-----------|-------------|
-| **시그니처** | `define double @main()` | `define i32 @main(i32 %argc, i8** %argv)` |
-| **반환 타입** | `double` (계산 결과) | `int` (종료 코드) |
-| **매개변수** | 없음 | `argc`, `argv` |
-| **역할** | 표현식 평가 함수 | 프로그램 진입점 |
+ArithLang은 최상위 문장들을 표준 C의 `int main(void)`에 해당하는 `main` 함수로 생성합니다. 정상 종료 시 종료 코드 0을 반환하므로 `lli`로 실행하거나 네이티브 실행파일로 링크할 수 있습니다. 계산 결과는 반환값이 아니라 `print` 문으로 출력합니다.
 
 ```llvm
-; ArithLang의 main (표현식 평가용)
-define double @main() {
+define i32 @main() {
 entry:
-  %addtmp = fadd double 2.000000e+00, 3.000000e+00
-  ret double %addtmp
-}
-
-; 표준 C/C++의 main (프로그램 진입점)
-define i32 @main(i32 %argc, i8** %argv) {
-entry:
+  ; ... 최상위 문장들 ...
   ret i32 0
 }
 ```
-
-현재는 **하이브리드 형태**로, LLVM 인터프리터(`lli`)가 관대하게 실행해주지만 엄밀히는 표준적이지 않습니다.
 
 ### 방법 1: LLVM 인터프리터 사용
 ```bash
@@ -291,8 +275,8 @@ echo "x=1; print x;" > test.k
 # LLVM IR 생성
 ./arithc -o test.ll test.k
 
-# 어셈블리로 컴파일
-llc test.ll -o test.s
+# 어셈블리로 컴파일 (gcc가 기본으로 PIE 실행파일을 만드는 환경에서는 PIC 코드가 필요)
+llc -relocation-model=pic test.ll -o test.s
 
 # 실행파일로 컴파일
 gcc test.s -o test_exec
