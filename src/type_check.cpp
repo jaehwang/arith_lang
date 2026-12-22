@@ -1,6 +1,7 @@
 #include "type_check.h"
 #include "function_ast.h"
 #include "parser.h" // for ParseError and SourceLocation
+#include "types.h"
 #include <stdexcept>
 #include <map>
 #include <set>
@@ -8,22 +9,17 @@
 #include <vector>
 
 namespace {
-// Function parameters and call results are always Float (see specs/types.md).
-enum class ValueType { Bool, Int, Float, String, Function };
-
-// Combined type info returned from inferExprType (type + optional arity for functions)
-struct TypeInfo {
-    ValueType type = ValueType::Float;
-    int param_count = -1;  // only meaningful when type == Function
-};
+// AIDEV-TODO: parameters and results are always Float until phase 4 of plans/function-types.md
+Type signatureOf(const FunctionLiteralAST* fn) {
+    return Type::function(std::vector<Type>(fn->getParams().size(), TypeKind::Float), TypeKind::Float);
+}
 
 struct SymbolInfo {
     bool is_mutable = false;
     bool is_parameter = false;  // true for function parameters
     // Where this symbol was first declared/bound (for diagnostics)
     SourceLocation declLoc{};
-    ValueType type = ValueType::Float;
-    int param_count = -1;  // only meaningful when type == Function
+    Type type;
 };
 
 class TypeEnv {
@@ -62,14 +58,13 @@ public:
 
     // Declare/overwrite in current scope (shadowing allowed)
     void declare(const std::string& name, bool is_mutable, const SourceLocation& loc,
-                 ValueType ty = ValueType::Float, int paramCount = -1, bool isParam = false) {
+                 Type type, bool isParam = false) {
         if (scopes.empty()) scopes.emplace_back();
         SymbolInfo info;
         info.is_mutable = is_mutable;
         info.is_parameter = isParam;
         info.declLoc = loc;
-        info.type = ty;
-        info.param_count = paramCount;
+        info.type = std::move(type);
         scopes.back()[name] = info;
     }
 
@@ -78,72 +73,69 @@ private:
     std::vector<size_t> functionBases; // scope index where each enclosing function starts
 };
 
-const char* toTypeName(ValueType t) {
-    if (t == ValueType::Bool) return "bool";
-    if (t == ValueType::Int) return "int";
-    if (t == ValueType::Float) return "float";
-    if (t == ValueType::String) return "string";
+const char* toTypeName(TypeKind t) {
+    if (t == TypeKind::Bool) return "bool";
+    if (t == TypeKind::Int) return "int";
+    if (t == TypeKind::Float) return "float";
+    if (t == TypeKind::String) return "string";
     return "function";
-}
-
-bool isNumeric(ValueType t) {
-    return t == ValueType::Bool || t == ValueType::Int || t == ValueType::Float;
 }
 
 // Result type of + - * and unary minus. Bool operands count as Int; function values
 // are encoded as doubles, so they behave as Float.
-ValueType arithmeticType(ValueType l, ValueType r) {
-    auto isIntLike = [](ValueType t) { return t == ValueType::Bool || t == ValueType::Int; };
-    return isIntLike(l) && isIntLike(r) ? ValueType::Int : ValueType::Float;
+TypeKind arithmeticType(const Type& l, const Type& r) {
+    auto isIntLike = [](const Type& t) { return t.kind == TypeKind::Bool || t.kind == TypeKind::Int; };
+    return isIntLike(l) && isIntLike(r) ? TypeKind::Int : TypeKind::Float;
 }
 
 // A mutable binding keeps its type. Only widening (bool -> int -> float) is implicit.
-bool isAssignable(ValueType to, ValueType from) {
-    if (to == from) return true;
-    return isNumeric(to) && isNumeric(from) && from < to;
+// Signatures are not compared yet.
+bool isAssignable(const Type& to, const Type& from) {
+    if (to.kind == from.kind) return true;
+    return to.isNumeric() && from.isNumeric() && from.kind < to.kind;
 }
 
-void checkMutation(SymbolInfo& target, const TypeInfo& rhs, const AssignmentExprAST* assign) {
-    if (!isAssignable(target.type, rhs.type)) {
+void checkMutation(SymbolInfo& target, const Type& rhs, const AssignmentExprAST* assign) {
+    if (!isAssignable(target.type, rhs)) {
         std::string msg = "mismatched types";
         if (!target.declLoc.file.empty()) {
             msg += "\nnote: expected due to first assignment: " + target.declLoc.file + ":" +
                    std::to_string(target.declLoc.line) + ":" + std::to_string(target.declLoc.column);
         }
-        msg += std::string("\nhelp: expected ") + toTypeName(target.type) + ", found " + toTypeName(rhs.type);
-        if (isNumeric(target.type) && isNumeric(rhs.type)) {
-            msg += std::string("; convert with '") + toTypeName(target.type) + "(...)' or declare '" +
-                   assign->getVarName() + "' as " + toTypeName(rhs.type);
+        msg += std::string("\nhelp: expected ") + toTypeName(target.type.kind) + ", found " + toTypeName(rhs.kind);
+        if (target.type.isNumeric() && rhs.isNumeric()) {
+            msg += std::string("; convert with '") + toTypeName(target.type.kind) + "(...)' or declare '" +
+                   assign->getVarName() + "' as " + toTypeName(rhs.kind);
         }
         throw ParseError(msg, assign->getNameLocation());
     }
-    target.param_count = rhs.param_count;
+    if (rhs.isFunction()) target.type = rhs;  // the new function may take other parameters
 }
 
-void rejectString(const TypeInfo& info, const char* message, const SourceLocation& loc) {
-    if (info.type == ValueType::String) throw ParseError(message, loc);
+void rejectString(const Type& type, const char* message, const SourceLocation& loc) {
+    if (type.kind == TypeKind::String) throw ParseError(message, loc);
 }
 
 void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename);
 
 // Infer expression type and validate subexpressions
-TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
-    if (!expr) return TypeInfo{ValueType::Float};
+Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
+    if (!expr) return TypeKind::Float;
 
-    if (dynamic_cast<NumberExprAST*>(expr)) return TypeInfo{ValueType::Float};
-    if (dynamic_cast<IntExprAST*>(expr)) return TypeInfo{ValueType::Int};
-    if (dynamic_cast<BoolExprAST*>(expr)) return TypeInfo{ValueType::Bool};
+    if (dynamic_cast<NumberExprAST*>(expr)) return TypeKind::Float;
+    if (dynamic_cast<IntExprAST*>(expr)) return TypeKind::Int;
+    if (dynamic_cast<BoolExprAST*>(expr)) return TypeKind::Bool;
 
     if (auto cast = dynamic_cast<TypeCastExprAST*>(expr)) {
-        ValueType target = cast->getTarget() == CastTarget::Int   ? ValueType::Int
-                         : cast->getTarget() == CastTarget::Float ? ValueType::Float
-                                                                  : ValueType::Bool;
+        TypeKind target = cast->getTarget() == CastTarget::Int   ? TypeKind::Int
+                         : cast->getTarget() == CastTarget::Float ? TypeKind::Float
+                                                                  : TypeKind::Bool;
         auto t = inferExprType(cast->getOperand(), env, filename);
-        if (!isNumeric(t.type)) {
-            throw ParseError(std::string("cannot convert ") + toTypeName(t.type) + " to " + toTypeName(target),
+        if (!t.isNumeric()) {
+            throw ParseError(std::string("cannot convert ") + toTypeName(t.kind) + " to " + toTypeName(target),
                              cast->getCastLocation());
         }
-        return TypeInfo{target};
+        return target;
     }
 
     if (auto var = dynamic_cast<VariableExprAST*>(expr)) {
@@ -151,38 +143,38 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
         if (!info) {
             throw ParseError("cannot find value '" + var->getName() + "' in this scope", var->getNameLocation());
         }
-        return TypeInfo{info->type, info->param_count};
+        return info->type;
     }
 
     if (auto str = dynamic_cast<StringLiteralAST*>(expr)) {
         (void)str;
-        return TypeInfo{ValueType::String};
+        return TypeKind::String;
     }
 
     if (auto unary = dynamic_cast<UnaryExprAST*>(expr)) {
         auto t = inferExprType(unary->getOperand(), env, filename);
-        if (t.type == ValueType::String) {
+        if (t.kind == TypeKind::String) {
             throw ParseError("String literal cannot be used in unary operation", unary->getOperatorLocation());
         }
-        return TypeInfo{arithmeticType(t.type, t.type)};
+        return arithmeticType(t, t);
     }
 
     if (auto bin = dynamic_cast<BinaryExprAST*>(expr)) {
         auto lt = inferExprType(bin->getLHS(), env, filename);
         auto rt = inferExprType(bin->getRHS(), env, filename);
-        if (lt.type == ValueType::String) {
+        if (lt.kind == TypeKind::String) {
             throw ParseError("String literal cannot be used in binary operation (left operand)", bin->getOperatorLocation());
         }
-        if (rt.type == ValueType::String) {
+        if (rt.kind == TypeKind::String) {
             throw ParseError("String literal cannot be used in binary operation (right operand)", bin->getOperatorLocation());
         }
         switch (bin->getOperator()) {
             case '+': case '-': case '*':
-                return TypeInfo{arithmeticType(lt.type, rt.type)};
+                return arithmeticType(lt, rt);
             case '/':
-                return TypeInfo{ValueType::Float}; // 1 / 2 == 0.5; use int(a / b) for a quotient
+                return TypeKind::Float; // 1 / 2 == 0.5; use int(a / b) for a quotient
             default:
-                return TypeInfo{ValueType::Bool};  // comparisons
+                return TypeKind::Bool;  // comparisons
         }
     }
 
@@ -227,10 +219,10 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
         // Type-check body in function scope with params declared
         env.enterFunction();
         for (const auto& [name, info] : captured) {
-            env.declare(name, /*is_mutable=*/true, info.declLoc, info.type, info.param_count);
+            env.declare(name, /*is_mutable=*/true, info.declLoc, info.type);
         }
         for (const auto& p : fnLit->getParams()) {
-            env.declare(p.name, p.is_mutable, p.location, ValueType::Float, -1, /*isParam=*/true);
+            env.declare(p.name, p.is_mutable, p.location, TypeKind::Float, /*isParam=*/true);
         }
         auto* bodyExpr = dynamic_cast<ExprAST*>(fnLit->getBody());
         if (bodyExpr && !dynamic_cast<AssignmentExprAST*>(bodyExpr)) {
@@ -241,19 +233,19 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
         }
         env.exitFunction();
 
-        return TypeInfo{ValueType::Function, static_cast<int>(fnLit->getParams().size())};
+        return signatureOf(fnLit);
     }
 
     if (auto call = dynamic_cast<FunctionCallAST*>(expr)) {
         // Infer callee type and check arity if known
-        TypeInfo calleeInfo = inferExprType(call->getCallee(), env, filename);
+        Type calleeType = inferExprType(call->getCallee(), env, filename);
         // Float is allowed: function values received as parameters or results are typed float
-        if (calleeInfo.type != ValueType::Function && calleeInfo.type != ValueType::Float) {
-            throw ParseError(std::string("cannot call a value of type ") + toTypeName(calleeInfo.type),
+        if (!calleeType.isFunction() && calleeType.kind != TypeKind::Float) {
+            throw ParseError(std::string("cannot call a value of type ") + toTypeName(calleeType.kind),
                              call->getCallLocation());
         }
-        if (calleeInfo.type == ValueType::Function && calleeInfo.param_count >= 0) {
-            int expected = calleeInfo.param_count;
+        if (calleeType.isFunction()) {
+            int expected = static_cast<int>(calleeType.params.size());
             int actual = static_cast<int>(call->getArgs().size());
             if (actual != expected) {
                 throw ParseError(
@@ -267,10 +259,10 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
             rejectString(inferExprType(arg.get(), env, filename), "string cannot be passed to a function",
                          call->getCallLocation());
         }
-        return TypeInfo{ValueType::Float};
+        return calleeType.isFunction() ? *calleeType.result : Type(TypeKind::Float);
     }
 
-    return TypeInfo{ValueType::Float};
+    return TypeKind::Float;
 }
 
 void typeCheckExpr(ExprAST* expr, TypeEnv& env, const std::string& filename) {
@@ -293,9 +285,8 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
             if (!isMutDecl && !env.lookupCurrent(name)) {
                 if (auto* fnLit = dynamic_cast<FunctionLiteralAST*>(assign->getValue())) {
                     if (functionBodyReferencesVar(fnLit, name)) {
-                        int pc = static_cast<int>(fnLit->getParams().size());
                         env.declare(name, /*is_mutable=*/false, assign->getNameLocation(),
-                                    ValueType::Function, pc);
+                                    signatureOf(fnLit));
                         inferExprType(assign->getValue(), env, filename);
                         return;  // declaration already in place; skip normal flow
                     }
@@ -303,18 +294,18 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
             }
 
             // First infer RHS expression type (validates subexpressions)
-            TypeInfo rhsInfo = inferExprType(assign->getValue(), env, filename);
+            Type rhsType = inferExprType(assign->getValue(), env, filename);
 
             if (isMutDecl) {
                 // Explicit mutable declaration always declares in current scope
                 env.declare(name, /*is_mutable=*/true, assign->getNameLocation(),
-                            rhsInfo.type, rhsInfo.param_count);
+                            rhsType);
             } else {
                 // No 'mut' keyword: check existing bindings
                 if (auto* cur = env.lookupCurrent(name)) {
                     if (cur->is_mutable) {
                         // Mutation allowed, but type must match
-                        checkMutation(*cur, rhsInfo, assign);
+                        checkMutation(*cur, rhsType, assign);
                     } else {
                         // Reassignment to an immutable variable in the same scope
                         const auto& firstLoc = cur->declLoc;
@@ -339,7 +330,7 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
                                     assign->getNameLocation());
                             }
                             // Cross-scope mutation allowed — enforce type consistency
-                            checkMutation(*nearest, rhsInfo, assign);
+                            checkMutation(*nearest, rhsType, assign);
                         } else if (nearest->is_parameter) {
                             // Reassigning an immutable parameter is an error
                             const auto& firstLoc = nearest->declLoc;
@@ -354,12 +345,12 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
                         } else {
                             // Shadow with new immutable declaration in current scope
                             env.declare(name, /*is_mutable=*/false, assign->getNameLocation(),
-                                        rhsInfo.type, rhsInfo.param_count);
+                                        rhsType);
                         }
                     } else {
                         // New immutable declaration in current scope
                         env.declare(name, /*is_mutable=*/false, assign->getNameLocation(),
-                                    rhsInfo.type, rhsInfo.param_count);
+                                    rhsType);
                     }
                 }
             }
