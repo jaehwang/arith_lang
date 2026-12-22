@@ -118,6 +118,14 @@ if [ ! -f "./build/arithc" ]; then
     exit 1
 fi
 
+# 소스보다 오래된 컴파일러로 테스트하면 엉뚱한 실패가 나므로 미리 막는다
+NEWER_SOURCE=$(find src include -type f -newer build/arithc | head -n 1)
+if [ -n "$NEWER_SOURCE" ]; then
+    echo -e "${RED}Error: ./build/arithc is older than $NEWER_SOURCE. Please rebuild the project first.${NC}"
+    echo "Run: cmake --build build"
+    exit 1
+fi
+
 # lli 명령어 확인
 if ! command -v lli &> /dev/null; then
     echo -e "${RED}Error: lli not found. Please install LLVM tools.${NC}"
