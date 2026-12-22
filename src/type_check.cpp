@@ -107,6 +107,10 @@ void checkMutation(SymbolInfo& target, const TypeInfo& rhs, const AssignmentExpr
     target.param_count = rhs.param_count;
 }
 
+void rejectString(const TypeInfo& info, const char* message, const SourceLocation& loc) {
+    if (info.type == ValueType::String) throw ParseError(message, loc);
+}
+
 void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename);
 
 // Infer expression type and validate subexpressions
@@ -198,7 +202,13 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
         for (const auto& p : fnLit->getParams()) {
             env.declare(p.name, p.is_mutable, p.location, ValueType::Float, -1, /*isParam=*/true);
         }
-        typeCheckNode(fnLit->getBody(), env, filename);
+        auto* bodyExpr = dynamic_cast<ExprAST*>(fnLit->getBody());
+        if (bodyExpr && !dynamic_cast<AssignmentExprAST*>(bodyExpr)) {
+            rejectString(inferExprType(bodyExpr, env, filename), "function cannot return a string",
+                         fnLit->getFnLocation());
+        } else {
+            typeCheckNode(fnLit->getBody(), env, filename);
+        }
         env.exitScope();
 
         return TypeInfo{ValueType::Function, static_cast<int>(fnLit->getParams().size())};
@@ -207,6 +217,11 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
     if (auto call = dynamic_cast<FunctionCallAST*>(expr)) {
         // Infer callee type and check arity if known
         TypeInfo calleeInfo = inferExprType(call->getCallee(), env, filename);
+        // Float is allowed: function values received as parameters or results are typed float
+        if (calleeInfo.type != ValueType::Function && calleeInfo.type != ValueType::Float) {
+            throw ParseError(std::string("cannot call a value of type ") + toTypeName(calleeInfo.type),
+                             call->getCallLocation());
+        }
         if (calleeInfo.type == ValueType::Function && calleeInfo.param_count >= 0) {
             int expected = calleeInfo.param_count;
             int actual = static_cast<int>(call->getArgs().size());
@@ -219,7 +234,8 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
         }
         // Type-check arguments
         for (const auto& arg : call->getArgs()) {
-            inferExprType(arg.get(), env, filename);
+            rejectString(inferExprType(arg.get(), env, filename), "string cannot be passed to a function",
+                         call->getCallLocation());
         }
         return TypeInfo{ValueType::Float};
     }
@@ -329,7 +345,8 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
 
     // If statement (blocks handle scoping)
     if (auto ifs = dynamic_cast<IfStmtAST*>(node)) {
-        typeCheckExpr(ifs->getCondition(), env, filename);
+        rejectString(inferExprType(ifs->getCondition(), env, filename), "condition cannot be a string",
+                     ifs->getIfLocation());
         // then
         env.enterScope();
         typeCheckNode(ifs->getThenStmt(), env, filename);
@@ -343,7 +360,8 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
 
     // While statement
     if (auto wh = dynamic_cast<WhileStmtAST*>(node)) {
-        typeCheckExpr(wh->getCondition(), env, filename);
+        rejectString(inferExprType(wh->getCondition(), env, filename), "condition cannot be a string",
+                     wh->getWhileLocation());
         env.enterScope();
         typeCheckNode(wh->getBody(), env, filename);
         env.exitScope();
@@ -353,7 +371,8 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
     // Return statement: validate the return expression if present
     if (auto ret = dynamic_cast<ReturnStmtAST*>(node)) {
         if (ret->hasValue()) {
-            typeCheckExpr(ret->getValue(), env, filename);
+            rejectString(inferExprType(ret->getValue(), env, filename), "function cannot return a string",
+                         ret->getReturnLocation());
         }
         return;
     }

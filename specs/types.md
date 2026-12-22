@@ -68,3 +68,5 @@ total = add(1, 2);    // ERROR: expected int, found float
 ```
 
 Captured variables, including `mut(...)` captures, keep their own type inside the function.
+
+Strings cannot be passed to or returned from functions, and cannot be used as conditions.

@@ -99,3 +99,18 @@ TEST(TypeCheck, CastsRejectNonNumericOperands) {
     EXPECT_REJECTS("x = int(\"3\");", "cannot convert string to int");
     EXPECT_REJECTS("f = fn() => 1; x = bool(f);", "cannot convert function to bool");
 }
+
+TEST(TypeCheck, RejectsStringsWhereNumbersAreRequired) {
+    EXPECT_REJECTS("f = fn(x) => x; f(\"s\");", "string cannot be passed to a function");
+    EXPECT_REJECTS("f = fn(x) => \"s\";", "function cannot return a string");
+    EXPECT_REJECTS("s = \"a\"; f = fn(x) { return s; };", "function cannot return a string");
+    EXPECT_REJECTS("if (\"s\") { print 1; } else { print 2; }", "condition cannot be a string");
+    EXPECT_REJECTS("while (\"s\") { print 1; }", "condition cannot be a string");
+}
+
+TEST(TypeCheck, RejectsCallingNonFunctions) {
+    EXPECT_REJECTS("x = 5; x();", "cannot call a value of type int");
+    EXPECT_REJECTS("x = true; x();", "cannot call a value of type bool");
+    EXPECT_ACCEPTS("apply = fn(f, x) => f(x); g = fn(a) => a; print apply(g, 1);");
+    EXPECT_ACCEPTS("make = fn(a) => fn(b) => b; g = make(1); print g(2);");
+}
