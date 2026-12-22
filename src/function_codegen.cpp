@@ -4,6 +4,7 @@
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Constants.h"
+#include <algorithm>
 #include <set>
 #include <string>
 #include <vector>
@@ -26,7 +27,10 @@ static llvm::Function* getMalloc(CodeGen& cg) {
 }
 
 // Recursively collect variable reads and local declaration names from an AST node.
-// Does NOT recurse into nested FunctionLiteralAST (separate scope).
+// AIDEV-NOTE: a nested fn literal contributes its free variables as refs, because the enclosing
+// function must capture them first in order to hand them on.
+static std::vector<std::string> freeRefsOf(const FunctionLiteralAST* fn);
+
 static void collectVarRefsAndDecls(ASTNode* node,
                                     std::vector<std::string>& refs,
                                     std::vector<std::string>& decls) {
@@ -62,8 +66,10 @@ static void collectVarRefsAndDecls(ASTNode* node,
             collectVarRefsAndDecls(arg.get(), refs, decls);
         return;
     }
-    if (dynamic_cast<FunctionLiteralAST*>(node)) {
-        return;  // nested fn literal — do not recurse into it
+    if (auto* fn = dynamic_cast<FunctionLiteralAST*>(node)) {
+        for (auto& name : freeRefsOf(fn)) refs.push_back(std::move(name));
+        for (const auto& cap : fn->getCaptures()) refs.push_back(cap.name);
+        return;
     }
     if (auto* block = dynamic_cast<BlockAST*>(node)) {
         for (const auto& stmt : block->getStatements())
@@ -94,43 +100,36 @@ static void collectVarRefsAndDecls(ASTNode* node,
     }
 }
 
-// Public utility: returns true if varName is a free variable reference in fn's direct body.
-bool functionBodyReferencesVar(const FunctionLiteralAST* fn, const std::string& varName) {
+// Unique names referenced in fn's body (including nested functions) that are not parameters,
+// explicit mut() captures or local declarations of fn. Ordered by first use.
+static std::vector<std::string> freeRefsOf(const FunctionLiteralAST* fn) {
     std::vector<std::string> refs, decls;
     collectVarRefsAndDecls(fn->getBody(), refs, decls);
-    std::set<std::string> excluded;
-    for (const auto& p : fn->getParams()) excluded.insert(p.name);
-    for (const auto& c : fn->getCaptures()) excluded.insert(c.name);
-    for (const auto& d : decls) excluded.insert(d);
+
+    std::set<std::string> skip(decls.begin(), decls.end());
+    for (const auto& p : fn->getParams()) skip.insert(p.name);
+    for (const auto& c : fn->getCaptures()) skip.insert(c.name);
+
+    std::vector<std::string> result;
     for (const auto& r : refs) {
-        if (r == varName && !excluded.count(r)) return true;
+        if (skip.insert(r).second) result.push_back(r);
     }
-    return false;
+    return result;
+}
+
+// Public utility: returns true if varName is a free variable of fn, directly or via a nested function.
+bool functionBodyReferencesVar(const FunctionLiteralAST* fn, const std::string& varName) {
+    auto refs = freeRefsOf(fn);
+    return std::find(refs.begin(), refs.end(), varName) != refs.end();
 }
 
 // Compute the ordered list of immutable free variables for a function body.
 // Free vars: referenced in body, NOT in params, NOT in explicit mut() captures,
 // NOT locally declared in body, AND exist in the current outer CodeGen scope.
-static std::vector<std::string> computeFreeVars(
-    ASTNode* body,
-    const std::vector<FunctionParameter>& params,
-    const std::vector<CapturedVariable>& captures,
-    CodeGen& cg)
-{
-    std::vector<std::string> refs, decls;
-    collectVarRefsAndDecls(body, refs, decls);
-
-    std::set<std::string> excluded;
-    for (const auto& p : params) excluded.insert(p.name);
-    for (const auto& c : captures) excluded.insert(c.name);
-    for (const auto& d : decls) excluded.insert(d);
-
+static std::vector<std::string> computeFreeVars(const FunctionLiteralAST* fn, CodeGen& cg) {
     std::vector<std::string> result;
-    std::set<std::string> seen;
-    for (const auto& r : refs) {
-        if (!excluded.count(r) && seen.insert(r).second && cg.getVariable(r)) {
-            result.push_back(r);
-        }
+    for (auto& name : freeRefsOf(fn)) {
+        if (cg.getVariable(name)) result.push_back(std::move(name));
     }
     return result;
 }
@@ -154,11 +153,13 @@ llvm::Value* FunctionLiteralAST::codegen() {
     auto& cg = getCodeGen();
 
     // Compute immutable free variables while still in the outer scope
-    auto freeVars = computeFreeVars(body.get(), params, captures, cg);
+    auto freeVars = computeFreeVars(this, cg);
 
     // Remove self-referential variable from freeVars: it won't be snapshotted (it's
     // not in scope yet); instead a self-bundle will be reconstructed inside the body.
-    const std::string& selfRefVar = cg.getPendingSelfRefVar();
+    // Take the name and clear it, or functions nested in the body would claim it as their own.
+    const std::string selfRefVar = cg.getPendingSelfRefVar();
+    cg.clearPendingSelfRefVar();
     if (!selfRefVar.empty()) {
         auto it = std::find(freeVars.begin(), freeVars.end(), selfRefVar);
         if (it != freeVars.end()) freeVars.erase(it);

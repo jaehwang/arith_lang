@@ -83,9 +83,8 @@ public:
     const SourceLocation& getCallLocation() const { return call_location; }
 };
 
-// Returns true if varName appears as a free variable reference in fn's direct body
-// (not a parameter name, not an explicit capture name, not locally declared in body).
-// Does NOT recurse into nested FunctionLiteralAST nodes.
+// Returns true if varName is a free variable of fn (not a parameter, not an explicit capture,
+// not locally declared in the body), including references made by nested functions.
 bool functionBodyReferencesVar(const FunctionLiteralAST* fn, const std::string& varName);
 
 // ReturnStmtAST: return; or return expr;

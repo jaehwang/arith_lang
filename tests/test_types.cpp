@@ -114,3 +114,11 @@ TEST(TypeCheck, RejectsCallingNonFunctions) {
     EXPECT_ACCEPTS("apply = fn(f, x) => f(x); g = fn(a) => a; print apply(g, 1);");
     EXPECT_ACCEPTS("make = fn(a) => fn(b) => b; g = make(1); print g(2);");
 }
+
+TEST(TypeCheck, NestedMutCaptureNeedsEnclosingCapture) {
+    EXPECT_REJECTS("mut c = 0; f = fn() { g = fn() mut(c) { c = c + 1; }; g(); };",
+                   "must also be captured by the enclosing function");
+    EXPECT_ACCEPTS("mut c = 0; f = fn() mut(c) { g = fn() mut(c) { c = c + 1; }; g(); };");
+    EXPECT_ACCEPTS("f = fn() { mut c = 0; g = fn() mut(c) { c = c + 1; }; g(); };");
+    EXPECT_ACCEPTS("f = fn(mut c) { if (c) { g = fn() mut(c) { c = c + 1; }; g(); } else { } };");
+}

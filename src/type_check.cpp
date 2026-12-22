@@ -31,6 +31,18 @@ public:
     void enterScope() { scopes.emplace_back(); }
     void exitScope() { if (!scopes.empty()) scopes.pop_back(); }
 
+    void enterFunction() { enterScope(); functionBases.push_back(scopes.size() - 1); }
+    void exitFunction() { functionBases.pop_back(); exitScope(); }
+
+    // True if name resolves to a variable outside the function being checked
+    bool isOutsideCurrentFunction(const std::string& name) const {
+        if (functionBases.empty()) return false;
+        for (size_t i = scopes.size(); i-- > functionBases.back();) {
+            if (scopes[i].count(name)) return false;
+        }
+        return true;
+    }
+
     // Returns ptr to symbol if found in any scope (innermost outward)
     SymbolInfo* lookup(const std::string& name) {
         for (int i = static_cast<int>(scopes.size()) - 1; i >= 0; --i) {
@@ -63,6 +75,7 @@ public:
 
 private:
     std::vector<std::map<std::string, SymbolInfo>> scopes;
+    std::vector<size_t> functionBases; // scope index where each enclosing function starts
 };
 
 const char* toTypeName(ValueType t) {
@@ -183,6 +196,7 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
         }
 
         // Validate captures: each must exist in outer scope and be mutable
+        std::vector<std::pair<std::string, SymbolInfo>> captured;
         for (const auto& cap : fnLit->getCaptures()) {
             auto* info = env.lookup(cap.name);
             if (!info) {
@@ -195,10 +209,20 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
                     "captured variable '" + cap.name + "' must be declared mutable; consider 'mut " + cap.name + "'",
                     cap.location);
             }
+            if (env.isOutsideCurrentFunction(cap.name)) {
+                throw ParseError(
+                    "captured variable '" + cap.name + "' must also be captured by the enclosing function"
+                    "\nhelp: add 'mut(" + cap.name + ")' to the enclosing function",
+                    cap.location);
+            }
+            captured.emplace_back(cap.name, *info);
         }
 
         // Type-check body in function scope with params declared
-        env.enterScope();
+        env.enterFunction();
+        for (const auto& [name, info] : captured) {
+            env.declare(name, /*is_mutable=*/true, info.declLoc, info.type, info.param_count);
+        }
         for (const auto& p : fnLit->getParams()) {
             env.declare(p.name, p.is_mutable, p.location, ValueType::Float, -1, /*isParam=*/true);
         }
@@ -209,7 +233,7 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
         } else {
             typeCheckNode(fnLit->getBody(), env, filename);
         }
-        env.exitScope();
+        env.exitFunction();
 
         return TypeInfo{ValueType::Function, static_cast<int>(fnLit->getParams().size())};
     }
