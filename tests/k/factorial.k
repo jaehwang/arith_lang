@@ -1,4 +1,4 @@
-// EXPECTED: 120.000000000000000
+// EXPECTED: 120
 mut n = 5;
 mut result = 1;
 while (n > 0) {

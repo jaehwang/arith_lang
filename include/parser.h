@@ -34,6 +34,8 @@ private:
     std::unique_ptr<ExprAST> parseUnaryExpr();
     std::unique_ptr<ExprAST> parseParenExpr();
     std::unique_ptr<ExprAST> parseNumberExpr();
+    std::unique_ptr<ExprAST> parseBoolExpr();
+    std::unique_ptr<ExprAST> parseTypeCast(CastTarget target, const SourceLocation& loc);
     std::unique_ptr<ExprAST> parseIdentifierExpr();
     std::unique_ptr<ExprAST> parseStringLiteral();
     std::unique_ptr<ExprAST> parseFunctionLiteral();

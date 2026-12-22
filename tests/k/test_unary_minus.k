@@ -1,4 +1,4 @@
-// EXPECTED: 1.000000000000000
+// EXPECTED: 1
 x = -1;
 y = -x;
 print y;

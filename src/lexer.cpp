@@ -50,34 +50,53 @@ void Lexer::skipComment() {
     }
 }
 
-double Lexer::readNumber() {
+// Int literal: digits only. Float literal: has a decimal point and/or an exponent.
+Token Lexer::readNumber(const SourceLocation& startLoc) {
     std::string numStr;
     bool hasDot = false;
+    bool hasExponent = false;
     
     // Read digits and at most one decimal point
-    while (currentChar != '\0' && (std::isdigit(currentChar) || currentChar == '.')) {
+    while (std::isdigit(static_cast<unsigned char>(currentChar)) || currentChar == '.') {
         if (currentChar == '.') {
             if (hasDot) {
-                // Multiple decimal points - invalid number
                 throw std::runtime_error("Invalid number format: multiple decimal points");
             }
             hasDot = true;
         }
-    numStr += currentChar;
-    advance();
+        numStr += currentChar;
+        advance();
     }
     
-    // Check for invalid formats like ending with dot
-    if (numStr.empty() || numStr.back() == '.') {
+    if (numStr.back() == '.') {
         throw std::runtime_error("Invalid number format: number cannot end with decimal point");
     }
     
-    // Check for starting with dot
-    if (numStr.front() == '.') {
-        throw std::runtime_error("Invalid number format: number cannot start with decimal point");
+    // Exponent: e/E, optional sign, digits. Without digits, 'e' is not part of the number.
+    if (currentChar == 'e' || currentChar == 'E') {
+        size_t digitPos = pos + 1;
+        if (digitPos < input.length() && (input[digitPos] == '+' || input[digitPos] == '-')) digitPos++;
+        if (digitPos < input.length() && std::isdigit(static_cast<unsigned char>(input[digitPos]))) {
+            hasExponent = true;
+            while (pos < digitPos || std::isdigit(static_cast<unsigned char>(currentChar))) {
+                numStr += currentChar;
+                advance();
+            }
+        }
     }
     
-    return std::stod(numStr);
+    SourceRange range{startLoc, currentLocation()};
+    try {
+        if (hasDot || hasExponent) {
+            return Token(TOK_FLOAT, numStr, std::stod(numStr), range);
+        }
+        Token token(TOK_INT, numStr, 0.0, range);
+        token.intValue = std::stoll(numStr);
+        token.numValue = static_cast<double>(token.intValue);
+        return token;
+    } catch (const std::out_of_range&) {
+        throw ParseError("number literal '" + numStr + "' is out of range", startLoc);
+    }
 }
 
 std::string Lexer::readIdentifier() {
@@ -154,6 +173,10 @@ Token Lexer::handleKeywordOrIdentifier(const std::string& identifier, const Sour
         return Token(TOK_AS, identifier, 0.0, r);
     } else if (identifier == "default") {
         return Token(TOK_DEFAULT, identifier, 0.0, r);
+    } else if (identifier == "true") {
+        return Token(TOK_TRUE, identifier, 0.0, r);
+    } else if (identifier == "false") {
+        return Token(TOK_FALSE, identifier, 0.0, r);
     }
     return Token(TOK_IDENTIFIER, identifier, 0.0, r);
 }
@@ -223,8 +246,7 @@ Token Lexer::getNextToken() {
     SourceLocation startLoc = currentLocation();
     
     if (std::isdigit(static_cast<unsigned char>(currentChar))) {
-        double value = readNumber();
-        return Token(TOK_NUMBER, std::to_string(value), value, SourceRange{startLoc, currentLocation()});
+        return readNumber(startLoc);
     }
     
     if (std::isalpha(static_cast<unsigned char>(currentChar)) || currentChar == '_' || (static_cast<unsigned char>(currentChar) >= 0x80)) {

@@ -96,3 +96,8 @@ add_test(NAME MutabilityTests COMMAND test_mutability)
 add_executable(test_function_parser tests/test_function_parser.cpp)
 target_link_libraries(test_function_parser arith_core ${llvm_libs} gtest_main)
 add_test(NAME FunctionParserTests COMMAND test_function_parser)
+
+# Int/Float/Bool type rules
+add_executable(test_types tests/test_types.cpp)
+target_link_libraries(test_types arith_core ${llvm_libs} gtest_main)
+add_test(NAME TypeTests COMMAND test_types)

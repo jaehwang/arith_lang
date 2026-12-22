@@ -214,7 +214,7 @@ TEST_F(PrimaryExpressionErrorTests, InvalidNumber_DoubleDot) {
 }
 
 TEST_F(PrimaryExpressionErrorTests, InvalidNumber_Scientific) {
-    expectParseError("x = 1.23e5;");
+    expectParseError("x = 1.23e;");
 }
 
 TEST_F(PrimaryExpressionErrorTests, InvalidNumber_Hex) {

@@ -26,7 +26,7 @@ All compiler phases are **fully implemented and optimized**:
    - **Comprehensive Coverage**: Validates all AST node types recursively
    - **Production Integration**: Fully integrated into main compiler pipeline
   - **Status**: All type safety validations passing
-  - **Mutability Rules**: Immutable-by-default with explicit `mut`; mutation enforces type consistency (Number/String), shadowing allows type changes
+  - **Mutability Rules**: Immutable-by-default with explicit `mut`; mutation keeps the declared type (int/float/bool widening only), shadowing allows type changes
 
 4. **AST (Abstract Syntax Tree)** ✅
    - Full node hierarchy for expressions and statements

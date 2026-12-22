@@ -12,7 +12,16 @@ The ArithLang compiler has **FULLY ACHIEVED** first-class functions and lexical 
 - **✅ 37/37 Integration Tests**: All tests passing including all 6 function integration tests
 - **✅ 11/11 Unit Test Suites**: All unit tests passing including FunctionParserTests
 
-## Update (2026-03-04): First-Class Functions & Closures ✅ **LATEST**
+## Update (2026-12-22): Int/Float/Bool Type System ✅ **LATEST**
+
+- `Number` is split into `int` (i64), `float` (double) and `bool` (i1). Rules: `specs/types.md`
+- `/` always yields `float`; mutation only widens (`bool` -> `int` -> `float`)
+- Function parameters and results stay `float`; captures keep their own type
+- Codegen reads types from LLVM values, so the AST carries no inferred types.
+  `src/type_check.cpp` and `src/codegen.cpp` must therefore apply the same promotion rules
+- Next: typed function parameters and results
+
+## Update (2026-03-04): First-Class Functions & Closures ✅
 
 - ✅ **Lexer**: Added `TOK_FN`, `TOK_RETURN`, `TOK_ARROW` (`=>`) tokens
 - ✅ **AST** (`include/function_ast.h`): New node classes

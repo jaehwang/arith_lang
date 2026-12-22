@@ -33,10 +33,14 @@
 <arg_list>     ::= <expression> ("," <expression>)*
 
 <primary>      ::= <number>
+                 | "true" | "false"
+                 | <type_cast>
                  | <identifier>
                  | <string_literal>
                  | "(" <expression> ")"
                  | <function_literal>
+
+<type_cast>    ::= ("int" | "float" | "bool") "(" <expression> ")"
 
 <function_literal> ::= "fn" "(" <parameter_list>? ")" <capture_clause>? <function_body>
 
@@ -57,12 +61,23 @@
 
 <escape_sequence> ::= "\\n" | "\\t" | "\\r" | "\\\"" | "\\\\"
 
-<number>       ::= [0-9]+ ("." [0-9]+)?
+<number>       ::= <int> | <float>
+
+<int>          ::= [0-9]+
+
+<float>        ::= [0-9]+ "." [0-9]+ <exponent>?
+                 | [0-9]+ <exponent>
+
+<exponent>     ::= ("e" | "E") ("+" | "-")? [0-9]+
 
 <identifier>   ::= [a-zA-Z_][a-zA-Z0-9_]*
 ```
 
 ## Language Features
+
+### Types
+Values are `int`, `float`, `bool`, `string` or `function`. See [types.md](types.md) for literals,
+promotion, casts and output format. Function results are always `float`.
 
 ### First-Class Functions
 
@@ -133,7 +148,7 @@ print result;         // 25.000000000000000
 A function can call itself by referring to the variable it is assigned to:
 ```
 factorial = fn(n) {
-    mut result = 0;
+    mut result = 0.0;
     if (n == 0) { result = 1; } else { result = n * factorial(n - 1); }
     return result;
 };
@@ -159,7 +174,7 @@ The unary minus operator has higher precedence than all binary operators:
 
 ### Comparison Operators
 - `>`, `<`, `>=`, `<=`, `==`, `!=`
-- Return 1.0 for true, 0.0 for false
+- Return a `bool`
 
 ### Variables
 - Immutable-by-default declaration: `x = 42;`
@@ -177,7 +192,7 @@ The unary minus operator has higher precedence than all binary operators:
   - String literals: `print "Hello, World!";`
   - Formatted output: `print "Value: %.2f", x;`
   - Multi-argument: `print "x=%f, y=%f", a, b;`
-- High-precision output (15 decimal places for numeric expressions)
+- `print x;` writes an `int` as `42`, a `float` with 15 decimal places, a `bool` as `true`/`false`
 - **String literals**: Support escape sequences (\n, \t, \", \\, \r)
 
 ### Comments
