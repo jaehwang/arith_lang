@@ -42,14 +42,21 @@
 
 <type_cast>    ::= ("int" | "float" | "bool") "(" <expression> ")"
 
-<function_literal> ::= "fn" "(" <parameter_list>? ")" <capture_clause>? <function_body>
+<function_literal> ::= "fn" "(" <parameter_list>? ")" <capture_clause>? <return_type>? <function_body>
 
 <function_body>    ::= "=>" <expression>
                      | <block>
 
 <parameter_list>   ::= <parameter> ("," <parameter>)*
 
-<parameter>        ::= "mut"? <identifier>
+<parameter>        ::= "mut"? <identifier> (":" <type>)?
+
+<return_type>      ::= "->" <type>
+
+<type>             ::= "int" | "float" | "bool" | "string"
+                     | "fn" "(" <type_list>? ")" "->" <type>
+
+<type_list>        ::= <type> ("," <type>)*
 
 <capture_clause>   ::= "mut" "(" <identifier> ("," <identifier>)* ")"
 
@@ -77,7 +84,7 @@
 
 ### Types
 Values are `int`, `float`, `bool`, `string` or `function`. See [types.md](types.md) for literals,
-promotion, casts and output format. Function results are always `float`.
+promotion, casts, output format and function types.
 
 ### First-Class Functions
 
@@ -101,6 +108,15 @@ triple = fn(x) {
 y = triple(14);
 print y;              // 42.000000000000000
 ```
+
+#### Type Annotations
+Parameters and results can be annotated. A parameter without an annotation is a `float`:
+```
+inc = fn(n: int) -> int { return n + 1; };
+print inc(41);        // 42
+```
+Annotations (`<return_type>` and `":" <type>`) are specified but not implemented yet.
+See [types.md](types.md#functions) for the rules.
 
 #### Mutable Parameters
 Parameters declared with `mut` can be reassigned inside the function body:
@@ -139,9 +155,10 @@ Assigning to an outer `mut` variable without `mut(var)` is an error. If the func
 every enclosing function up to the declaration needs `mut(var)` too.
 
 #### Higher-Order Functions
-Functions can be passed as arguments and called inside other functions:
+Functions can be passed as arguments and called inside other functions. A parameter that receives a
+function needs a function type:
 ```
-apply = fn(f, x) => f(x);
+apply = fn(f: fn(float) -> float, x) => f(x);
 square = fn(x) => x * x;
 result = apply(square, 5);
 print result;         // 25.000000000000000

@@ -94,7 +94,7 @@ print myCounter();  // 3
 #### Functions as Parameters
 ```k
 // Apply function to value
-apply = fn(f, x) => f(x);
+apply = fn(f: fn(float) -> float, x) => f(x);
 
 double = fn(x) => x * 2;
 result = apply(double, 21);  // result = 42
@@ -169,11 +169,11 @@ increment = fn() mut(counter) => {
 
 #### Function Types
 ```k
-// Function type notation: (param_types) -> return_type
-// add: (double, double) -> double
+// Function type notation: fn(param_types) -> return_type (see types.md)
+// add: fn(float, float) -> float
 add = fn(x, y) => x + y;
 
-// filter: (array, (double) -> bool) -> array
+// filter: fn(array, fn(float) -> bool) -> array (future: needs arrays)
 filter = fn(arr, predicate) => {
     // implementation
 };
@@ -366,7 +366,7 @@ print increment();
 // TEST: higher_order.k
 // EXPECTED: 4.000000000000000
 // EXPECTED: 16.000000000000000
-apply = fn(f, x) => f(x);
+apply = fn(f: fn(float) -> float, x) => f(x);
 square = fn(x) => x * x;
 
 print apply(square, 2);

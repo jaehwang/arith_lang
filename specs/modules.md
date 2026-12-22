@@ -372,7 +372,7 @@ export filter = fn(array, predicate) {
     return result;
 };
 
-export compose = fn(f, g) => fn(x) => f(g(x));
+export compose = fn(f: fn(float) -> float, g: fn(float) -> float) => fn(x) => f(g(x));
 
 // main.k
 import { map, filter, compose } from "functional";

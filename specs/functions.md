@@ -18,13 +18,15 @@ ArithLang provides a comprehensive function system with **first-class functions*
 ### Function Literals
 
 ```bnf
-<function_literal> ::= "fn" "(" <parameter_list>? ")" <capture_clause>? <function_body>
+<function_literal> ::= "fn" "(" <parameter_list>? ")" <capture_clause>? <return_type>? <function_body>
 
 <parameter_list>   ::= <parameter> ("," <parameter>)*
 <parameter>        ::= <mut_qualifier>? <identifier> (":" <type>)?
 
 <capture_clause>   ::= "mut" "(" <capture_list> ")"
 <capture_list>     ::= <identifier> ("," <identifier>)*
+
+<return_type>      ::= "->" <type>
 
 <function_body>    ::= "=>" <expression>
                      | <block>
@@ -62,18 +64,20 @@ process = fn(mut x, y) {
 ### 1. Basic Function Types
 
 ```k
-// Function type annotation (future feature)
-add: (double, double) -> double = fn(x, y) => x + y;
-predicate: (double) -> bool = fn(x) => x > 0;
-transformer: (double) -> double = fn(x) => x * 2;
+// Specified in types.md, not implemented yet
+add = fn(x: float, y: float) -> float => x + y;   // fn(float, float) -> float
+predicate = fn(x: float) -> bool => x > 0;        // fn(float) -> bool
+transformer = fn(x) => x * 2;                     // fn(float) -> float
 ```
+
+[types.md](types.md#functions) defines `<type>`, the default types and how function types match.
 
 ### 2. Higher-Order Functions
 
 ```k
 // Functions that take functions as parameters
-apply = fn(f, x) => f(x);
-compose = fn(f, g) => fn(x) => f(g(x));
+apply = fn(f: fn(float) -> float, x) => f(x);
+compose = fn(f: fn(float) -> float, g: fn(float) -> float) => fn(x) => f(g(x));
 filter = fn(predicate, list) {
     // implementation
 };
@@ -671,7 +675,7 @@ print increment();
 // TEST: higher_order.k
 // EXPECTED: 25.000000000000000
 // EXPECTED: 100.000000000000000
-apply = fn(f, x) => f(x);
+apply = fn(f: fn(float) -> float, x) => f(x);
 square = fn(x) => x * x;
 
 print apply(square, 5);
@@ -754,9 +758,8 @@ import { add, make_counter } from "math";
 ### 3. With Type System (Future)
 
 ```k
-// Type annotations for functions
-add: (double, double) -> double = fn(x, y) => x + y;
-map: <T, U>(Array<T>, (T) -> U) -> Array<U> = fn(arr, f) => {
+// Generic functions; the syntax is not decided
+map = fn<T, U>(arr: Array<T>, f: fn(T) -> U) -> Array<U> {
     // implementation
 };
 ```

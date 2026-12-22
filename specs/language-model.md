@@ -87,8 +87,8 @@ make_counter = fn(start) {
 };
 
 // Higher-Order Functions
-apply = fn(f, x) => f(x);
-compose = fn(f, g) => fn(x) => f(g(x));
+apply = fn(f: fn(float) -> float, x) => f(x);
+compose = fn(f: fn(float) -> float, g: fn(float) -> float) => fn(x) => f(g(x));
 map = fn(array, transform) { /* ... */ };
 ```
 
@@ -262,7 +262,7 @@ export sqrt = fn(x) {
     return guess;
 };
 
-export integrate = fn(f, a, b, steps) {
+export integrate = fn(f: fn(float) -> float, a, b, steps) {
     dx = (b - a) / steps;
     mut sum = 0;
     mut x = a;
@@ -282,7 +282,7 @@ import { PI, sqrt, integrate } from "math_lib";
 gaussian = fn(x) => (1 / sqrt(2 * PI)) * exp(-(x * x) / 2);
 
 // Numerical integration function factory
-make_integrator = fn(func, precision) {
+make_integrator = fn(func: fn(float) -> float, precision) {
     return fn(a, b) => integrate(func, a, b, precision);
 };
 
