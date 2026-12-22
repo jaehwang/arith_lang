@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <string>
 #include <memory>
 
@@ -16,7 +17,7 @@ struct SourceRange {
 
 enum TokenType {
     TOK_EOF = -1,
-    TOK_NUMBER = -2,
+    TOK_FLOAT = -2,
     TOK_IDENTIFIER = -3,
     TOK_PRINT = -4,
     TOK_IF = -5,
@@ -48,7 +49,10 @@ enum TokenType {
     TOK_EXPORT = -18,
     TOK_FROM = -19,
     TOK_AS = -20,
-    TOK_DEFAULT = -21
+    TOK_DEFAULT = -21,
+    TOK_INT = -22,
+    TOK_TRUE = -23,
+    TOK_FALSE = -24
 };
 
 struct Token {
@@ -56,6 +60,7 @@ struct Token {
     std::string value;
     double numValue;
     SourceRange range;
+    std::int64_t intValue = 0; // exact value, only meaningful for TOK_INT
     
     Token(TokenType t, const std::string& v = "", double n = 0.0, SourceRange r = {}) 
         : type(t), value(v), numValue(n), range(std::move(r)) {}
@@ -73,7 +78,7 @@ private:
     void advance();
     void skipWhitespace();
     void skipComment();
-    double readNumber();
+    Token readNumber(const SourceLocation& startLoc);
     std::string readIdentifier();
     std::string readString();
     Token handleKeywordOrIdentifier(const std::string& identifier, const SourceRange& range);

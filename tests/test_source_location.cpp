@@ -40,7 +40,7 @@ TEST(SourceRangeTest, MultiCharacterToken) {
 // 1.3 Token Range Tests
 TEST(TokenTest, WithSourceRange) {
     SourceRange range{{"test.k", 1, 5}, {"test.k", 1, 7}};
-    Token token(TOK_NUMBER, "42", 42.0, range);
+    Token token(TOK_INT, "42", 42.0, range);
     EXPECT_EQ(token.range.start.line, 1);
     EXPECT_EQ(token.range.start.column, 5);
     EXPECT_EQ(token.range.end.column, 7);
@@ -56,7 +56,7 @@ TEST(TokenTest, DefaultRange) {
 TEST(LexerLocationTest, BasicLocationTracking) {
     Lexer lexer("42", "test.k");
     Token token = lexer.getNextToken();
-    EXPECT_EQ(token.type, TOK_NUMBER);
+    EXPECT_EQ(token.type, TOK_INT);
     EXPECT_EQ(token.range.start.file, "test.k");
     EXPECT_EQ(token.range.start.line, 1);
     EXPECT_EQ(token.range.start.column, 1);
@@ -74,7 +74,7 @@ TEST(LexerLocationTest, MultipleTokensOnSameLine) {
     EXPECT_EQ(token2.range.start.column, 3);
     EXPECT_EQ(token2.range.end.column, 4);
     Token token3 = lexer.getNextToken();
-    EXPECT_EQ(token3.type, TOK_NUMBER);
+    EXPECT_EQ(token3.type, TOK_INT);
     EXPECT_EQ(token3.range.start.column, 5);
     EXPECT_EQ(token3.range.end.column, 7);
 }

@@ -30,9 +30,21 @@ int Parser::getTokenPrecedence() {
 }
 
 std::unique_ptr<ExprAST> Parser::parseNumberExpr() {
-    auto result = std::make_unique<NumberExprAST>(currentToken.numValue, currentToken.range.start);
+    SourceLocation loc = currentToken.range.start;
+    std::unique_ptr<ExprAST> result;
+    if (currentToken.type == TOK_INT) {
+        result = std::make_unique<IntExprAST>(currentToken.intValue, loc);
+    } else {
+        result = std::make_unique<NumberExprAST>(currentToken.numValue, loc);
+    }
     getNextToken();
-    return std::move(result);
+    return result;
+}
+
+std::unique_ptr<ExprAST> Parser::parseBoolExpr() {
+    auto result = std::make_unique<BoolExprAST>(currentToken.type == TOK_TRUE, currentToken.range.start);
+    getNextToken();
+    return result;
 }
 
 std::unique_ptr<ExprAST> Parser::parseParenExpr() {
@@ -51,7 +63,23 @@ std::unique_ptr<ExprAST> Parser::parseIdentifierExpr() {
     std::string idName = currentToken.value;
     SourceLocation idLoc = currentToken.range.start;
     getNextToken();
+    // AIDEV-NOTE: int/float/bool are not reserved words; they are casts only when directly called.
+    if (currentToken.type == TOK_LPAREN) {
+        if (idName == "int") return parseTypeCast(CastTarget::Int, idLoc);
+        if (idName == "float") return parseTypeCast(CastTarget::Float, idLoc);
+        if (idName == "bool") return parseTypeCast(CastTarget::Bool, idLoc);
+    }
     return std::make_unique<VariableExprAST>(idName, idLoc);
+}
+
+std::unique_ptr<ExprAST> Parser::parseTypeCast(CastTarget target, const SourceLocation& loc) {
+    getNextToken(); // consume '('
+    auto operand = parseExpression();
+    if (!operand) return nullptr;
+    if (currentToken.type != TOK_RPAREN)
+        errorHere("Expected ')' after type cast operand");
+    getNextToken(); // consume ')'
+    return std::make_unique<TypeCastExprAST>(target, std::move(operand), loc);
 }
 
 std::unique_ptr<ExprAST> Parser::parseStringLiteral() {
@@ -243,8 +271,12 @@ std::unique_ptr<ExprAST> Parser::parsePrimary() {
     switch (currentToken.type) {
         case TOK_IDENTIFIER:
             return parseIdentifierExpr();
-        case TOK_NUMBER:
+        case TOK_INT:
+        case TOK_FLOAT:
             return parseNumberExpr();
+        case TOK_TRUE:
+        case TOK_FALSE:
+            return parseBoolExpr();
         case TOK_STRING:
             return parseStringLiteral();
         case TOK_LPAREN:

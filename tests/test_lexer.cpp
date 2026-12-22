@@ -28,7 +28,7 @@ TEST_F(CommentTest, CommentAtEndOfLine) {
     EXPECT_EQ(token2.type, TOK_ASSIGN);
     
     Token token3 = lexer.getNextToken();
-    EXPECT_EQ(token3.type, TOK_NUMBER);
+    EXPECT_EQ(token3.type, TOK_INT);
     EXPECT_EQ(token3.numValue, 42.0);
     
     Token token4 = lexer.getNextToken();
@@ -50,7 +50,7 @@ TEST_F(CommentTest, CommentWithNewlineAfter) {
     EXPECT_EQ(token2.type, TOK_ASSIGN);
     
     Token token3 = lexer.getNextToken();
-    EXPECT_EQ(token3.type, TOK_NUMBER);
+    EXPECT_EQ(token3.type, TOK_INT);
     EXPECT_EQ(token3.numValue, 1.0);
     
     Token token4 = lexer.getNextToken();
@@ -72,7 +72,7 @@ TEST_F(CommentTest, MultipleComments) {
     EXPECT_EQ(token2.type, TOK_ASSIGN);
     
     Token token3 = lexer.getNextToken();
-    EXPECT_EQ(token3.type, TOK_NUMBER);
+    EXPECT_EQ(token3.type, TOK_INT);
     EXPECT_EQ(token3.numValue, 5.0);
 }
 
@@ -89,7 +89,7 @@ TEST_F(CommentTest, CommentInBetweenCode) {
     EXPECT_EQ(token2.type, TOK_ASSIGN);
     
     Token token3 = lexer.getNextToken();
-    EXPECT_EQ(token3.type, TOK_NUMBER);
+    EXPECT_EQ(token3.type, TOK_INT);
     EXPECT_EQ(token3.numValue, 1.0);
     
     Token token4 = lexer.getNextToken();
@@ -113,7 +113,7 @@ TEST_F(CommentTest, CommentWithSpecialCharacters) {
     EXPECT_EQ(token2.type, TOK_ASSIGN);
     
     Token token3 = lexer.getNextToken();
-    EXPECT_EQ(token3.type, TOK_NUMBER);
+    EXPECT_EQ(token3.type, TOK_INT);
     EXPECT_EQ(token3.numValue, 42.0);
 }
 
@@ -129,14 +129,14 @@ TEST_F(CommentTest, DivisionVsComment) {
     EXPECT_EQ(token2.type, TOK_ASSIGN);
     
     Token token3 = lexer.getNextToken();
-    EXPECT_EQ(token3.type, TOK_NUMBER);
+    EXPECT_EQ(token3.type, TOK_INT);
     EXPECT_EQ(token3.numValue, 10.0);
     
     Token token4 = lexer.getNextToken();
     EXPECT_EQ(token4.type, TOK_DIVIDE);
     
     Token token5 = lexer.getNextToken();
-    EXPECT_EQ(token5.type, TOK_NUMBER);
+    EXPECT_EQ(token5.type, TOK_INT);
     EXPECT_EQ(token5.numValue, 2.0);
 }
 
@@ -151,7 +151,7 @@ TEST_F(CommentTest, CommentAtEndOfFileWithoutNewline) {
     EXPECT_EQ(token2.type, TOK_ASSIGN);
     
     Token token3 = lexer.getNextToken();
-    EXPECT_EQ(token3.type, TOK_NUMBER);
+    EXPECT_EQ(token3.type, TOK_INT);
     
     Token token4 = lexer.getNextToken();
     EXPECT_EQ(token4.type, TOK_SEMICOLON);
@@ -199,7 +199,7 @@ TEST_F(LexerEdgeCaseTest, SingleDigit) {
     Lexer lexer(input);
     
     Token token1 = lexer.getNextToken();
-    EXPECT_EQ(token1.type, TOK_NUMBER);
+    EXPECT_EQ(token1.type, TOK_INT);
     EXPECT_EQ(token1.numValue, 5.0);
     
     Token token2 = lexer.getNextToken();
@@ -232,7 +232,7 @@ TEST_F(LexerEdgeCaseTest, VeryLargeNumber) {
     Lexer lexer(input);
     
     Token token = lexer.getNextToken();
-    EXPECT_EQ(token.type, TOK_NUMBER);
+    EXPECT_EQ(token.type, TOK_FLOAT);
     EXPECT_DOUBLE_EQ(token.numValue, 123456789.987654321);
 }
 
@@ -249,7 +249,7 @@ TEST_F(LexerEdgeCaseTest, NumberWithLeadingZeros) {
     Lexer lexer(input);
     
     Token token = lexer.getNextToken();
-    EXPECT_EQ(token.type, TOK_NUMBER);
+    EXPECT_EQ(token.type, TOK_FLOAT);
     EXPECT_DOUBLE_EQ(token.numValue, 1.23);
 }
 
@@ -324,7 +324,7 @@ TEST_F(LexerEdgeCaseTest, IncompleteComment) {
     EXPECT_EQ(token2.type, TOK_ASSIGN);
     
     Token token3 = lexer.getNextToken();
-    EXPECT_EQ(token3.type, TOK_NUMBER);
+    EXPECT_EQ(token3.type, TOK_INT);
     
     Token token4 = lexer.getNextToken();
     EXPECT_EQ(token4.type, TOK_DIVIDE);
