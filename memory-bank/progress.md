@@ -23,6 +23,7 @@ All compiler phases are **fully implemented and optimized**:
 3. **Type Checker (Type Safety)** ✅ **NEW**
    - **Complete Type Validation Pipeline**: Integrated between parsing and code generation
    - **String Type Safety**: Prevents string literals in arithmetic/comparison operations
+   - **Function Types** (2026-12-22): Annotated or inferred signatures, checked for every call and assignment
    - **Comprehensive Coverage**: Validates all AST node types recursively
    - **Production Integration**: Fully integrated into main compiler pipeline
   - **Status**: All type safety validations passing
@@ -195,7 +196,7 @@ The compiler successfully handles complex programs including:
 
 ### By Design Limitations ✅
 - **Single Scope**: Global variable scope (appropriate for language simplicity)
-- **Dynamic Typing**: Runtime type checking approach (by design choice)
+- **Annotations on functions only**: Variables have no type annotations; types are static and inferred
 - **Limited Error Recovery**: Stops on first syntax error (acceptable for educational compiler)
 
 ### No Outstanding Issues ✅

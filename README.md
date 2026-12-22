@@ -13,7 +13,7 @@ ArithLang은 LLVM을 사용하여 산술 표현식을 실행 가능한 코드로
 - 기본 산술 연산: +, -, *, /
 - 비교 연산: >, <, >=, <=, ==, !=
 - 괄호를 이용한 연산 우선순위 제어
-- **정적 타입 추론**: 타입 표기 없이 `int`, `float`, `bool`을 구분 ([타입 시스템](#타입-시스템) 참조)
+- **정적 타입 추론**: `int`, `float`, `bool`, `string`, 함수 타입을 컴파일 시점에 구분 ([타입 시스템](#타입-시스템) 참조)
   - 자동 승격: `bool` → `int` → `float`
   - 명시적 변환: `int(x)`, `float(x)`, `bool(x)`
 - 변수: 기본 불변(immutable), `mut`로 가변 선언 및 사용 (예: `x = 1`, `mut i = 0`)
@@ -21,9 +21,10 @@ ArithLang은 LLVM을 사용하여 산술 표현식을 실행 가능한 코드로
   - 표현식 함수: `add = fn(x, y) => x + y;`
   - 블록 함수: `fn(x) { return x * 2; }`
   - 가변 파라미터: `fn(mut x) => ...`
+  - 타입 표기: `fn(n: int) -> int { ... }`
 - **렉시컬 클로저**: 외부 변수를 정의 시점의 값으로 자동 캡처
 - **`mut()` 가변 캡처**: 클로저와 외부 스코프가 힙 변수를 공유 (`fn() mut(counter) { ... }`)
-- **고차 함수**: 함수를 인수로 전달하고 다른 함수 내에서 호출 가능
+- **고차 함수**: 함수를 인수로 전달하고 다른 함수 내에서 호출 가능 (`fn(f: fn(float) -> float, x) => f(x)`)
 - **재귀**: 함수가 자기 자신을 이름으로 참조 가능
 - **고급 Print 문 지원**:
   - 문자열 리터럴: `print "Hello, World!";`
@@ -71,20 +72,22 @@ ArithLang은 LLVM을 사용하여 산술 표현식을 실행 가능한 코드로
 
 ### 타입 시스템
 
-모든 표현식의 타입은 컴파일 시점에 추론되며, 타입 표기는 없습니다.
+모든 표현식의 타입은 컴파일 시점에 추론됩니다. 타입 표기는 함수의 파라미터와 반환값에만 쓸 수 있습니다.
 
 | 타입 | 표현 | 리터럴 | `print x;` 출력 |
 |------|------|--------|-----------------|
 | `int` | 64비트 부호 있는 정수 | `42` | `42` |
 | `float` | 64비트 실수 (IEEE 754) | `3.14`, `1e-5` | `3.140000000000000` |
 | `bool` | 참/거짓 | `true`, `false` | `true` |
+| `string` | 문자열 | `"hi"` | `hi` (개행 없음) |
+| `fn(T1, T2) -> R` | 함수 | `fn(x) => x` | 출력 불가 |
 
 - **산술 연산**: 피연산자를 `bool` → `int` → `float` 순서로 승격합니다. `bool`끼리의 연산 결과는 `int`입니다.
 - **나눗셈**: `/`의 결과는 항상 `float`입니다. 정수 몫은 `int(a / b)`로 구합니다.
 - **비교 연산**: 결과는 `bool`입니다.
-- **조건식**: `if`와 `while`은 세 타입을 모두 받으며, 0이 아니면 참입니다.
+- **조건식**: `if`와 `while`은 `int`, `float`, `bool`을 받으며, 0이 아니면 참입니다.
 - **가변 변수**: `mut` 변수는 첫 값의 타입을 유지합니다. 더 넓은 타입의 값을 대입하면 컴파일 에러입니다.
-- **함수**: 파라미터와 반환값에 타입을 표기할 수 있습니다 (예: `fn(n: int) -> int { ... }`). 표기가 없는 파라미터는 `float`이며, 함수를 받는 파라미터는 표기가 필요합니다. 캡처한 변수는 원래 타입을 유지합니다.
+- **문자열과 함수**: 산술, 비교, 조건식, 형변환에 쓸 수 없습니다.
 
 ```
 print 1 + 2.5;        // 3.500000000000000
@@ -97,10 +100,34 @@ mut x = 1.5;
 x = 2;                // OK: 2.0으로 저장
 mut n = 1;
 // n = 2.5;           // 에러: expected int, found float
-
-double = fn(v) => v * 2;
-print double(3);      // 6.000000000000000
 ```
+
+#### 함수 타입
+
+파라미터와 반환값의 타입 표기는 선택 사항입니다.
+
+```
+inc = fn(n: int) => n + 1;                       // 반환 타입은 int로 추론
+double = fn(v) => v * 2;                         // 표기가 없으면 float
+greet = fn(name: string) { print "Hello, %s!\n", name; };
+apply = fn(f: fn(int) -> int, n: int) => f(n);   // 함수를 받는 파라미터는 표기 필수
+fact = fn(n: int) -> int {                       // 타입을 표기한 재귀 함수는 반환 타입도 필수
+    if (n <= 1) { return 1; } else { return n * fact(n - 1); }
+};
+
+print inc(1);            // 2
+print double(3);         // 6.000000000000000
+greet("ArithLang");      // Hello, ArithLang!
+print apply(inc, 41);    // 42
+print fact(20);          // 2432902008176640000
+// inc(2.5);             // 에러: expected int, found float
+// apply(double, 1);     // 에러: expected fn(int) -> int, found fn(float) -> float
+```
+
+- **파라미터**: 표기가 없으면 `float`입니다. 함수나 문자열을 받으려면 표기가 필요합니다.
+- **반환 타입**: 생략하면 본문에서 추론합니다. 단, 파라미터에도 표기가 없는 함수의 숫자 결과는 `float`입니다.
+- **함수 타입의 일치**: 파라미터와 반환 타입이 모두 같아야 합니다. 함수 타입 사이에는 자동 승격이 없습니다.
+- **캡처한 변수**: 원래 타입을 유지합니다.
 
 전체 규칙은 [Type System](specs/types.md) 문서를 참조하세요.
 
@@ -280,6 +307,7 @@ Progress: % complete
 - **비교 연산**: `test_comparison.k`, `test_eq.k`, `test_gte.k`, `test_lt.k`, `test_lte.k`, `test_neq.k`
 - **제어 구조**: `test_if.k`, `test_if_false.k`, `test_while.k`
 - **타입 시스템**: `test_types_basic.k`, `test_types_cast.k`, `test_types_functions.k`, `test_types_mutation_error.k`
+- **함수 타입**: `function_types.k`, `function_types_values.k`, `function_types_string.k`, `function_types_param_error.k`
 - **기타**: `test_precedence.k`, `test_unary_minus.k`, `test_complete_printf.k`
 
 ## IR 실행 방법

@@ -133,9 +133,9 @@ All commits must follow the standardized template defined in `rules/commit_log.m
 
 ### Code Generation Strategy
 - **Target**: Generic LLVM IR (platform-independent)
-- **Function Model**: Single main function containing all statements
-- **Type System**: Minimal compile-time checks (Number, String) for validation; codegen uses double-precision numbers
-- **Memory Model**: Stack-allocated variables via alloca
+- **Function Model**: `main` holds the top-level statements; each `fn` becomes an internal function
+- **Type System**: Static `int` (i64), `float` (double), `bool` (i1), `string` and function (ptr) types; see `specs/types.md`
+- **Memory Model**: Stack-allocated variables via alloca; closures and `mut()` captures on the heap, never freed
 
 ## Testing Strategy
 

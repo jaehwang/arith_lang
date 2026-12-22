@@ -63,4 +63,4 @@
 | 함수 타입 | 언급 없음 | 파라미터/반환값은 `Float` | 타입 표기 없이 1단계 범위 제한 |
 
 ## 6. 남은 과제 (Future Work)
-*   함수 파라미터와 반환값의 타입 지원. 현재는 `mut total = 0; total = add(1, 2);`가 에러.
+*   ~~함수 파라미터와 반환값의 타입 지원.~~ 완료: [`function-types.md`](function-types.md)

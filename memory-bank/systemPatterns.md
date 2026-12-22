@@ -45,6 +45,7 @@ Token handleOperator() { /* focused logic */ }
 - **Pipeline Integration**: Positioned between parsing and code generation
 - **Recursive Validation**: Traverses all AST nodes for comprehensive type checking
 - **String Type Safety**: Prevents string literals in arithmetic/comparison contexts
+- **Function Signatures**: Checks arguments, results and assignments against the whole signature, infers results
 - **Clean Interface**: Simple `void typeCheck(ASTNode* node)` function
 - **Error Reporting**: Clear, specific error messages for type violations
 
@@ -159,8 +160,8 @@ static std::unique_ptr<NumberNode> create(double value);
 - **Statement Nodes**: `PrintStmtAST`, `IfStmtAST`, `WhileStmtAST`, `BlockAST`
 - **Assignment**: `AssignmentExprAST` (bridge between expression and statement)
 - **Function Nodes** (`include/function_ast.h`): ✅ **NEW**
-  - `FunctionLiteralAST`: parameters (`FunctionParameter[]`), captures (`CapturedVariable[]`), body
-  - `FunctionCallAST`: callee `ExprAST*` + argument list
+  - `FunctionLiteralAST`: parameters (`FunctionParameter[]`), captures (`CapturedVariable[]`), body, signature
+  - `FunctionCallAST`: callee `ExprAST*` + argument list, signature of the callee
   - `ReturnStmtAST`: optional return value expression
 
 ### 5. Code Generation
@@ -197,8 +198,8 @@ llvm::Value* PrintStmtAST::codegen() {
 
 **Formatted Print Pattern**:
 - 지원 포맷: `%f`, `%g`, `%e`, `%d`, `%s`, `%%`, 그리고 `%.Nf` 정밀도
-- `%d`: double → i32 변환 후 출력
-- `%s`: 문자열 리터럴만 허용(비리터럴은 예외)
+- `%d`: i64로 변환 후 `%lld`로 출력
+- `%s`: 모든 문자열 값 허용(숫자는 예외)
 - `%%`: 리터럴 `%`
 - 문자열 단독 출력: `processedString`을 만들고 `%s`로 출력(자동 개행 없음)
 
@@ -293,7 +294,7 @@ return std::make_unique<PrintStmtAST>(std::move(firstExpr), printLoc);
 **Type Checker Integration**:
 ```cpp
 // Direct use of AST node locations (no heuristics)
-if (t == ValueType::String) {
+if (t.kind == TypeKind::String) {
     throw ParseError("String literal cannot be used in unary operation", 
                      unary->getOperatorLocation()); // Precise location
 }
@@ -392,7 +393,7 @@ llvm::Value* result = builder.CreateAdd(left, right, "addtmp");
 ### Runtime Performance
 - **LLVM optimization**: Professional-grade backend
 - **JIT compilation**: Direct execution without intermediate files
-- **Type specialization**: Double precision throughout
+- **Type specialization**: Each type uses its own LLVM type (i64, double, i1, ptr)
 
 ## Critical Implementation Decisions
 
@@ -408,7 +409,7 @@ llvm::Value* result = builder.CreateAdd(left, right, "addtmp");
 
 ### Symbol Management
 - **Global Scope**: Currently single scope for variables
-- **Type Consistency**: All variables are double precision floats
+- **Type Consistency**: A `mut` variable keeps the type of its first value; see `specs/types.md`
 - **Forward References**: Not supported (variables must be defined before use)
 
 ## Component Relationships
@@ -443,13 +444,14 @@ main.cpp → parser.h → lexer.h → type_check.h → ast.h → codegen.h
 
 ### Function/Closure Pattern ✅ **IMPLEMENTED**
 - Function literals are first-class expressions: `fn(x) => x * 2`
-- Closures use LLVM struct to pack captured values alongside function pointer
-- Immutable captures: values copied into struct at closure creation
+- A function value is a `ptr` to a heap bundle `{fn_ptr, env_ptr}`; env holds 8-byte capture slots
+- Immutable captures: values copied into env at closure creation
+- Every generated function takes the env pointer as its last parameter
 - Mutable captures (`mut(var)`): shared via pointer; original variable must be `mut`
 - `function_codegen.cpp` handles all function/closure IR emission
 
 ### Adding New Data Types
-1. Extend type system in codegen
-2. Update AST nodes for type information
-3. Modify LLVM type mapping
-4. Update all codegen methods
+1. Extend `Type` in `include/types.h` and `Parser::parseType()`
+2. Add the rules to `specs/types.md` and `src/type_check.cpp`
+3. Extend `CodeGen::toLLVMType()` and the conversions (`promoteTo`, `toInt`, ...)
+4. Update `print` and add tests

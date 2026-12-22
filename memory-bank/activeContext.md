@@ -12,17 +12,31 @@ The ArithLang compiler has **FULLY ACHIEVED** first-class functions and lexical 
 - **✅ 37/37 Integration Tests**: All tests passing including all 6 function integration tests
 - **✅ 11/11 Unit Test Suites**: All unit tests passing including FunctionParserTests
 
-## Update (2026-12-22): Int/Float/Bool Type System ✅ **LATEST**
+## Update (2026-12-22): Function Types ✅ **LATEST**
+
+- Parameters and results can be annotated: `fn(n: int, f: fn(int) -> int) -> int { ... }`.
+  Rules: `specs/types.md`. Design and decisions: `plans/function-types.md`
+- Without annotations a parameter is `float`; a parameter that receives a function or a string needs one
+- `Type` (`include/types.h`) is shared by the parser, type checker and codegen. The type checker stores
+  signatures in `FunctionLiteralAST` and `FunctionCallAST`; codegen builds LLVM function types from them
+- Function values are `ptr` to a `{fn_ptr, env_ptr}` bundle, no longer a bit-cast `double`. Strings are
+  also `ptr`, so only the type checker can tell them apart
+- Function types match exactly, with no widening between them
+- `%s` in `print` takes any string value
+- Tests: 58 integration tests, 12 unit test suites, all passing
+- Next: see `suggest.md` (error diagnostics, arrays). Strings have no `+` or `==` yet, and there is
+  no `%`, `&&` or `||` operator
+
+## Update (2026-12-22): Int/Float/Bool Type System ✅
 
 - `Number` is split into `int` (i64), `float` (double) and `bool` (i1). Rules: `specs/types.md`
 - `/` always yields `float`; mutation only widens (`bool` -> `int` -> `float`)
-- Function parameters and results stay `float`; captures keep their own type
-- Codegen reads types from LLVM values, so the AST carries no inferred types.
+- Captures keep their own type
+- For numbers, codegen reads types from LLVM values; the AST stores only function signatures.
   `src/type_check.cpp` and `src/codegen.cpp` must therefore apply the same promotion rules
 - Variables captured with `mut()` live in one heap slot shared by the outer scope and all closures
   (`CodeGen::shareVariable`). `FreeRefCollector` in `src/function_codegen.cpp` finds immutable captures
   and must follow the same scope rules as the type checker
-- Next: typed function parameters and results
 
 ## Update (2026-03-04): First-Class Functions & Closures ✅
 
