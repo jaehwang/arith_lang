@@ -188,9 +188,9 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
 
     if (auto fnLit = dynamic_cast<FunctionLiteralAST*>(expr)) {
         // Check for duplicate parameter names
-        std::set<std::string> seenParams;
+        std::set<std::string> seenNames;
         for (const auto& p : fnLit->getParams()) {
-            if (!seenParams.insert(p.name).second) {
+            if (!seenNames.insert(p.name).second) {
                 throw ParseError("duplicate parameter name '" + p.name + "'", p.location);
             }
         }
@@ -198,6 +198,12 @@ TypeInfo inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename)
         // Validate captures: each must exist in outer scope and be mutable
         std::vector<std::pair<std::string, SymbolInfo>> captured;
         for (const auto& cap : fnLit->getCaptures()) {
+            // seenNames also collects capture names, so mut(c, c) is caught too
+            if (!seenNames.insert(cap.name).second) {
+                throw ParseError("captured variable '" + cap.name +
+                                     "' has the same name as a parameter or another capture",
+                                 cap.location);
+            }
             auto* info = env.lookup(cap.name);
             if (!info) {
                 throw ParseError(

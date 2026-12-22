@@ -131,3 +131,11 @@ TEST(TypeCheck, AssigningOuterMutableNeedsCapture) {
     EXPECT_ACCEPTS("mut x = 0; f = fn(mut x) { x = 5; return x; };");
     EXPECT_ACCEPTS("x = 0; f = fn() { x = 5; return x; };");
 }
+
+TEST(TypeCheck, CaptureNamesMustBeUnique) {
+    const char* message = "has the same name as a parameter or another capture";
+    EXPECT_REJECTS("mut c = 0; f = fn(c) mut(c) { return c; };", message);
+    EXPECT_REJECTS("mut c = 0; f = fn() mut(c, c) { return c; };", message);
+    EXPECT_REJECTS("f = fn(a, a) => a;", "duplicate parameter name 'a'");
+    EXPECT_ACCEPTS("mut c = 0; mut d = 0; f = fn(a) mut(c, d) { return a + c + d; };");
+}
