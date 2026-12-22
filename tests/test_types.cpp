@@ -112,10 +112,83 @@ TEST(TypeParser, ReportsInvalidAnnotations) {
     EXPECT_NE(checkError("x: int = 1;"), "");  // only functions have annotations
 }
 
-TEST(TypeCheck, AnnotationsAreNotSupportedYet) {
-    EXPECT_REJECTS("f = fn(n: int) => n;", "type annotations are not supported yet");
-    EXPECT_REJECTS("f = fn(n) -> int => n;", "type annotations are not supported yet");
-    EXPECT_REJECTS("f = fn(n) -> int { return f(n); };", "type annotations are not supported yet");
+TEST(FunctionTypes, ChecksArguments) {
+    EXPECT_ACCEPTS("f = fn(n: float) => n; f(1); f(true);");
+    EXPECT_REJECTS("f = fn(n: int) => n; f(2.5);", "expected int, found float; convert with 'int(...)'");
+    EXPECT_REJECTS("f = fn(a, b: bool) => a; f(1, 1);", "mismatched types in argument 2");
+    EXPECT_REJECTS("f = fn(n) => n; f(f);", "expected float, found fn(float) -> float");
+    EXPECT_REJECTS("f = fn(g: fn(int) -> int) => g(1); f(1);", "expected fn(int) -> int, found int");
+    EXPECT_REJECTS("f = fn(g: fn(int) -> int) => g(1, 2);", "function expects 1 argument(s) but 2 were provided");
+    // Function types never widen
+    EXPECT_REJECTS("f = fn(g: fn(int) -> int) => g(1); f(fn(x) => x);", "found fn(float) -> float");
+    EXPECT_REJECTS("f = fn(g: fn(int) -> int) => g(1); f(fn(x: int) => x > 1);", "found fn(int) -> bool");
+}
+
+TEST(FunctionTypes, InfersResults) {
+    auto resultOf = [](const std::string& fn) {
+        // The error message shows the inferred type
+        std::string error = checkError("mut probe = \"\"; probe = " + fn + ";");
+        auto start = error.find("found ");
+        return start == std::string::npos ? error : error.substr(start + 6);
+    };
+    EXPECT_EQ(resultOf("fn(a, b) => a > b"), "fn(float, float) -> float");
+    EXPECT_EQ(resultOf("fn(a: int, b) => a > b"), "fn(int, float) -> bool");
+    EXPECT_EQ(resultOf("fn() => 1"), "fn() -> float");
+    EXPECT_EQ(resultOf("fn() -> int => 1"), "fn() -> int");
+    EXPECT_EQ(resultOf("fn(a: int) { }"), "fn(int) -> float");
+    EXPECT_EQ(resultOf("fn(a: bool) { if (a) { return a; } else { return 2; } }"), "fn(bool) -> int");
+    EXPECT_EQ(resultOf("fn(a) => fn(b: int) => b"), "fn(float) -> fn(int) -> int");
+}
+
+TEST(FunctionTypes, ChecksResults) {
+    EXPECT_REJECTS("f = fn(x) -> int => x;", "mismatched types in function result");
+    EXPECT_REJECTS("f = fn(x) -> bool { return 1; };", "expected bool, found int");
+    EXPECT_REJECTS("mut i = 0; f = fn(n) => n; i = f(i);", "expected int, found float");
+    EXPECT_REJECTS("f = fn(a) { if (a) { return 1; } else { return fn() => 1; } };", "values of different types");
+    EXPECT_REJECTS("f = fn(a) { if (a) { return fn(x) => x; } else { return fn() => 1; } };", "values of different types");
+}
+
+TEST(FunctionTypes, FunctionResultNeedsReturnOnEveryPath) {
+    EXPECT_REJECTS("f = fn(a) { if (a) { return fn(x) => x; } else { } };", "on every path");
+    EXPECT_REJECTS("f = fn(a) { while (true) { return fn(x) => x; } };", "on every path");
+    EXPECT_REJECTS("f = fn() -> fn() -> int { };", "on every path");
+    EXPECT_REJECTS("f = fn(a) { if (a) { return; } else { } return fn(x) => x; };", "must return a value of type");
+    EXPECT_ACCEPTS("f = fn(a) { if (a) { return fn(x) => x; } else { return fn(y) => 1; } };");
+    EXPECT_ACCEPTS("f = fn(a: int) -> int { if (a) { return; } else { } };");
+}
+
+TEST(FunctionTypes, RecursionNeedsKnownResult) {
+    EXPECT_ACCEPTS("f = fn(n) { if (n) { return f(n - 1); } else { return 0; } };");
+    EXPECT_ACCEPTS("f = fn(n: int) -> int { if (n) { return f(n - 1); } else { return 0; } };");
+    EXPECT_REJECTS("f = fn(n: int) { if (n) { return f(n - 1); } else { return 0; } };",
+                   "recursive function needs a result type");
+    EXPECT_REJECTS("f = fn(n) { x = f(n); return fn(a) => a; };", "add '-> fn(float) -> float'");
+    EXPECT_ACCEPTS("f = fn(n) -> fn(float) -> float { g = f(n); return fn(a) => g(a); };");
+}
+
+TEST(FunctionTypes, SelfReferenceDoesNotBypassMutableChecks) {
+    // These assign to the outer f; a second f with another type must not appear
+    EXPECT_REJECTS("mut f = fn(a) => a; if (true) { f = fn(a, b) => f(a, b); } else { }",
+                   "function expects 1 argument(s)");
+    EXPECT_REJECTS("mut f = fn(a) => a; if (true) { f = fn(a, b) => f(a); } else { }",
+                   "expected fn(float) -> float, found fn(float, float) -> float");
+    EXPECT_REJECTS("mut f = fn(a) => a; g = fn() { f = fn(a) => f(a); };",
+                   "cannot assign to 'f' from inside a function");
+}
+
+TEST(FunctionTypes, FunctionValuesAreNotNumbers) {
+    EXPECT_REJECTS("f = fn(x) => x; y = f + 1;", "function cannot be used in binary operation (left operand)");
+    EXPECT_REJECTS("f = fn(x) => x; y = 1 == f;", "function cannot be used in binary operation (right operand)");
+    EXPECT_REJECTS("f = fn(x) => x; y = -f;", "function cannot be used in unary operation");
+    EXPECT_REJECTS("f = fn(x) => x; if (f) { } else { }", "condition cannot be a function");
+    EXPECT_REJECTS("f = fn(x) => x; while (f) { }", "condition cannot be a function");
+    EXPECT_REJECTS("f = fn(x) => x; print \"%f\", f;", "cannot print a function");
+}
+
+TEST(FunctionTypes, StringsAreNotSupportedYet) {
+    EXPECT_REJECTS("f = fn(s: string) => 1;", "string parameters and results are not supported yet");
+    EXPECT_REJECTS("f = fn(g: fn() -> string) => 1;", "string parameters and results are not supported yet");
+    EXPECT_REJECTS("f = fn() -> string => \"a\";", "string parameters and results are not supported yet");
 }
 
 TEST(TypeCheck, MutationAllowsWideningOnly) {
@@ -169,7 +242,7 @@ TEST(TypeCheck, RejectsStringsWhereNumbersAreRequired) {
 TEST(TypeCheck, RejectsCallingNonFunctions) {
     EXPECT_REJECTS("x = 5; x();", "cannot call a value of type int");
     EXPECT_REJECTS("x = true; x();", "cannot call a value of type bool");
-    EXPECT_ACCEPTS("apply = fn(f, x) => f(x); g = fn(a) => a; print apply(g, 1);");
+    EXPECT_ACCEPTS("apply = fn(f: fn(float) -> float, x) => f(x); g = fn(a) => a; print apply(g, 1);");
     EXPECT_ACCEPTS("make = fn(a) => fn(b) => b; g = make(1); print g(2);");
 }
 

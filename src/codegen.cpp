@@ -222,6 +222,24 @@ llvm::Value* CodeGen::promoteTo(llvm::Value* v, llvm::Type* target) {
     throw std::runtime_error("cannot assign a value of a different type without an explicit cast");
 }
 
+llvm::Type* CodeGen::toLLVMType(const Type& type) {
+    switch (type.kind) {
+        case TypeKind::Bool:  return llvm::Type::getInt1Ty(*context);
+        case TypeKind::Int:   return llvm::Type::getInt64Ty(*context);
+        case TypeKind::Float: return llvm::Type::getDoubleTy(*context);
+        case TypeKind::String:
+        case TypeKind::Function: break;
+    }
+    return llvm::PointerType::getUnqual(*context);
+}
+
+llvm::FunctionType* CodeGen::toLLVMFunctionType(const Type& signature) {
+    std::vector<llvm::Type*> params;
+    for (const auto& p : signature.params) params.push_back(toLLVMType(p));
+    params.push_back(llvm::PointerType::getUnqual(*context));
+    return llvm::FunctionType::get(toLLVMType(*signature.result), params, /*isVarArg=*/false);
+}
+
 void CodeGen::printModule() {
     module->print(llvm::outs(), nullptr);
 }

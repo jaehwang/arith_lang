@@ -26,6 +26,12 @@ struct Type {
     bool isFunction() const { return kind == TypeKind::Function; }
     bool isNumeric() const { return kind <= TypeKind::Float; }
 
+    // Function types match only when every parameter and the result match
+    bool operator==(const Type& other) const {
+        if (kind != other.kind) return false;
+        return !isFunction() || (params == other.params && *result == *other.result);
+    }
+
     // Written the same way as an annotation, e.g. "fn(int, float) -> bool"
     std::string toString() const {
         switch (kind) {

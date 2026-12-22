@@ -49,6 +49,7 @@ class FunctionLiteralAST : public ExprAST {
     bool is_expression_function;  // true for => form, false for { block } form
     SourceLocation fn_location;
     std::optional<Type> result_type;  // empty when not annotated
+    Type signature;
 public:
     FunctionLiteralAST(std::vector<FunctionParameter> params,
                        std::vector<CapturedVariable> captures,
@@ -58,7 +59,11 @@ public:
                        std::optional<Type> result_type = std::nullopt)
         : params(std::move(params)), captures(std::move(captures)),
           body(std::move(body)), is_expression_function(is_expression_function),
-          fn_location(std::move(loc)), result_type(std::move(result_type)) {}
+          fn_location(std::move(loc)), result_type(std::move(result_type)) {
+        std::vector<Type> paramTypes;
+        for (const auto& p : this->params) paramTypes.push_back(p.type.value_or(TypeKind::Float));
+        signature = Type::function(std::move(paramTypes), this->result_type.value_or(TypeKind::Float));
+    }
 
     llvm::Value* codegen() override;
 
@@ -68,6 +73,9 @@ public:
     bool isExpressionFunction() const { return is_expression_function; }
     const SourceLocation& getFnLocation() const { return fn_location; }
     const std::optional<Type>& getResultType() const { return result_type; }
+    // AIDEV-NOTE: codegen relies on this. A result without an annotation is Float until the type checker infers it.
+    const Type& getSignature() const { return signature; }
+    void setSignature(Type type) { signature = std::move(type); }
 };
 
 // FunctionCallAST: callee(arg1, arg2, ...)
@@ -75,18 +83,21 @@ class FunctionCallAST : public ExprAST {
     std::unique_ptr<ExprAST> callee;
     std::vector<std::unique_ptr<ExprAST>> args;
     SourceLocation call_location;
+    Type signature;  // type of the callee
 public:
     FunctionCallAST(std::unique_ptr<ExprAST> callee,
                     std::vector<std::unique_ptr<ExprAST>> args,
                     SourceLocation loc)
         : callee(std::move(callee)), args(std::move(args)),
-          call_location(std::move(loc)) {}
+          call_location(std::move(loc)),
+          signature(Type::function(std::vector<Type>(this->args.size(), TypeKind::Float), TypeKind::Float)) {}
 
     llvm::Value* codegen() override;
 
     ExprAST* getCallee() const { return callee.get(); }
     const std::vector<std::unique_ptr<ExprAST>>& getArgs() const { return args; }
     const SourceLocation& getCallLocation() const { return call_location; }
+    void setSignature(Type type) { signature = std::move(type); }  // set by the type checker
 };
 
 // Returns true if varName is a free variable of fn (not a parameter, not an explicit capture,

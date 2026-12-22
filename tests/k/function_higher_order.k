@@ -1,4 +1,4 @@
-apply = fn(f, x) => f(x);
+apply = fn(f: fn(float) -> float, x) => f(x);
 square = fn(x) => x * x;
 result = apply(square, 5);
 print result;

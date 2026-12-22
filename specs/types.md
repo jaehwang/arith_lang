@@ -59,9 +59,8 @@ Declare `mut n = 0.0;`, or convert with `n = int(n + 0.5);`.
 
 ## Functions
 
-> **Status:** not implemented yet; see [the plan](../plans/function-types.md). The current compiler
-> rejects annotations. Parameters and results are always `float`, function values are not checked when
-> they pass through a parameter or a result, and strings cannot be passed or returned.
+> **Status:** implemented, except that functions cannot take or return strings yet;
+> see [the plan](../plans/function-types.md).
 
 ### Annotations
 

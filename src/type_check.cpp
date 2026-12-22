@@ -4,16 +4,12 @@
 #include "types.h"
 #include <stdexcept>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
 namespace {
-// AIDEV-TODO: parameters and results are always Float until phase 4 of plans/function-types.md
-Type signatureOf(const FunctionLiteralAST* fn) {
-    return Type::function(std::vector<Type>(fn->getParams().size(), TypeKind::Float), TypeKind::Float);
-}
-
 struct SymbolInfo {
     bool is_mutable = false;
     bool is_parameter = false;  // true for function parameters
@@ -22,13 +18,35 @@ struct SymbolInfo {
     Type type;
 };
 
+// What the return statements of one function return
+struct Returns {
+    struct Value {
+        Type type;
+        SourceLocation loc;
+    };
+    std::vector<Value> values;
+    std::optional<SourceLocation> withoutValue;  // the last plain 'return;'
+};
+
 class TypeEnv {
 public:
     void enterScope() { scopes.emplace_back(); }
     void exitScope() { if (!scopes.empty()) scopes.pop_back(); }
 
-    void enterFunction() { enterScope(); functionBases.push_back(scopes.size() - 1); }
-    void exitFunction() { functionBases.pop_back(); exitScope(); }
+    void enterFunction() {
+        enterScope();
+        functionBases.push_back(scopes.size() - 1);
+        returnStack.emplace_back();
+    }
+    Returns exitFunction() {
+        Returns result = std::move(returnStack.back());
+        returnStack.pop_back();
+        functionBases.pop_back();
+        exitScope();
+        return result;
+    }
+    // Returns of the innermost function; only valid inside a function
+    Returns& returns() { return returnStack.back(); }
 
     // True if name resolves to a variable outside the function being checked
     bool isOutsideCurrentFunction(const std::string& name) const {
@@ -71,28 +89,25 @@ public:
 private:
     std::vector<std::map<std::string, SymbolInfo>> scopes;
     std::vector<size_t> functionBases; // scope index where each enclosing function starts
+    std::vector<Returns> returnStack;  // one entry per enclosing function
 };
 
-const char* toTypeName(TypeKind t) {
-    if (t == TypeKind::Bool) return "bool";
-    if (t == TypeKind::Int) return "int";
-    if (t == TypeKind::Float) return "float";
-    if (t == TypeKind::String) return "string";
-    return "function";
-}
-
-// Result type of + - * and unary minus. Bool operands count as Int; function values
-// are encoded as doubles, so they behave as Float.
+// Result type of + - * and unary minus. Bool operands count as Int.
 TypeKind arithmeticType(const Type& l, const Type& r) {
     auto isIntLike = [](const Type& t) { return t.kind == TypeKind::Bool || t.kind == TypeKind::Int; };
     return isIntLike(l) && isIntLike(r) ? TypeKind::Int : TypeKind::Float;
 }
 
-// A mutable binding keeps its type. Only widening (bool -> int -> float) is implicit.
-// Signatures are not compared yet.
+// Only widening (bool -> int -> float) is implicit.
 bool isAssignable(const Type& to, const Type& from) {
-    if (to.kind == from.kind) return true;
+    if (to == from) return true;
     return to.isNumeric() && from.isNumeric() && from.kind < to.kind;
+}
+
+std::string mismatchHelp(const Type& expected, const Type& found) {
+    std::string msg = "\nhelp: expected " + expected.toString() + ", found " + found.toString();
+    if (expected.isNumeric() && found.isNumeric()) msg += "; convert with '" + expected.toString() + "(...)'";
+    return msg;
 }
 
 void checkMutation(SymbolInfo& target, const Type& rhs, const AssignmentExprAST* assign) {
@@ -102,21 +117,93 @@ void checkMutation(SymbolInfo& target, const Type& rhs, const AssignmentExprAST*
             msg += "\nnote: expected due to first assignment: " + target.declLoc.file + ":" +
                    std::to_string(target.declLoc.line) + ":" + std::to_string(target.declLoc.column);
         }
-        msg += std::string("\nhelp: expected ") + toTypeName(target.type.kind) + ", found " + toTypeName(rhs.kind);
+        msg += mismatchHelp(target.type, rhs);
         if (target.type.isNumeric() && rhs.isNumeric()) {
-            msg += std::string("; convert with '") + toTypeName(target.type.kind) + "(...)' or declare '" +
-                   assign->getVarName() + "' as " + toTypeName(rhs.kind);
+            msg += " or declare '" + assign->getVarName() + "' as " + rhs.toString();
         }
         throw ParseError(msg, assign->getNameLocation());
     }
-    if (rhs.isFunction()) target.type = rhs;  // the new function may take other parameters
 }
 
 void rejectString(const Type& type, const char* message, const SourceLocation& loc) {
     if (type.kind == TypeKind::String) throw ParseError(message, loc);
 }
 
+void rejectFunction(const Type& type, const char* message, const SourceLocation& loc) {
+    if (type.isFunction()) throw ParseError(message, loc);
+}
+
+// AIDEV-TODO: remove in phase 5 of plans/function-types.md, when functions accept strings
+bool usesString(const Type& type) {
+    if (!type.isFunction()) return type.kind == TypeKind::String;
+    for (const auto& p : type.params) {
+        if (usesString(p)) return true;
+    }
+    return usesString(*type.result);
+}
+
+// True if every path through node ends in a return. A loop is always assumed to end.
+bool alwaysReturns(ASTNode* node) {
+    if (dynamic_cast<ReturnStmtAST*>(node)) return true;
+    if (auto* ifs = dynamic_cast<IfStmtAST*>(node)) {
+        return alwaysReturns(ifs->getThenStmt()) && alwaysReturns(ifs->getElseStmt());
+    }
+    if (auto* block = dynamic_cast<BlockAST*>(node)) {
+        for (const auto& stmt : block->getStatements()) {
+            if (alwaysReturns(stmt.get())) return true;
+        }
+    }
+    return false;
+}
+
+bool hasAnnotatedParam(const FunctionLiteralAST* fn) {
+    for (const auto& p : fn->getParams()) {
+        if (p.type) return true;
+    }
+    return false;
+}
+
+// Result type of a function whose body has been checked (rules: specs/types.md, "Result type")
+Type resolveResultType(const FunctionLiteralAST* fn, const Returns& returns, bool isRecursive) {
+    const auto& declared = fn->getResultType();
+    Type result = declared.value_or(TypeKind::Float);
+    if (declared) {
+        for (const auto& v : returns.values) {
+            if (!isAssignable(result, v.type)) {
+                throw ParseError("mismatched types in function result" + mismatchHelp(result, v.type), v.loc);
+            }
+        }
+    } else if (!returns.values.empty()) {
+        result = returns.values.front().type;
+        for (const auto& v : returns.values) {
+            if (isAssignable(result, v.type)) continue;
+            if (!isAssignable(v.type, result)) {
+                throw ParseError("function returns values of different types\nhelp: found " + result.toString() +
+                                     " and " + v.type.toString(), v.loc);
+            }
+            result = v.type;
+        }
+        if (result.isNumeric() && !hasAnnotatedParam(fn)) result = TypeKind::Float;
+        if (!result.isNumeric() && isRecursive) {
+            // Calls in the body were checked as if the result were a float
+            throw ParseError("recursive function needs a result type\nhelp: add '-> " + result.toString() +
+                                 "' before the function body", fn->getFnLocation());
+        }
+    }
+
+    if (!result.isNumeric()) {
+        const std::string message = "function must return a value of type " + result.toString();
+        if (returns.withoutValue) throw ParseError(message, *returns.withoutValue);
+        if (!fn->isExpressionFunction() && !alwaysReturns(fn->getBody())) {
+            throw ParseError(message + " on every path", fn->getFnLocation());
+        }
+    }
+    return result;
+}
+
 void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename);
+Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::string& filename, bool isRecursive);
+Type inferCallType(FunctionCallAST* call, TypeEnv& env, const std::string& filename);
 
 // Infer expression type and validate subexpressions
 Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
@@ -132,8 +219,8 @@ Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
                                                                   : TypeKind::Bool;
         auto t = inferExprType(cast->getOperand(), env, filename);
         if (!t.isNumeric()) {
-            throw ParseError(std::string("cannot convert ") + toTypeName(t.kind) + " to " + toTypeName(target),
-                             cast->getCastLocation());
+            throw ParseError("cannot convert " + (t.isFunction() ? "function" : t.toString()) + " to " +
+                                 Type(target).toString(), cast->getCastLocation());
         }
         return target;
     }
@@ -156,6 +243,7 @@ Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
         if (t.kind == TypeKind::String) {
             throw ParseError("String literal cannot be used in unary operation", unary->getOperatorLocation());
         }
+        rejectFunction(t, "function cannot be used in unary operation", unary->getOperatorLocation());
         return arithmeticType(t, t);
     }
 
@@ -168,6 +256,8 @@ Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
         if (rt.kind == TypeKind::String) {
             throw ParseError("String literal cannot be used in binary operation (right operand)", bin->getOperatorLocation());
         }
+        rejectFunction(lt, "function cannot be used in binary operation (left operand)", bin->getOperatorLocation());
+        rejectFunction(rt, "function cannot be used in binary operation (right operand)", bin->getOperatorLocation());
         switch (bin->getOperator()) {
             case '+': case '-': case '*':
                 return arithmeticType(lt, rt);
@@ -179,97 +269,120 @@ Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
     }
 
     if (auto fnLit = dynamic_cast<FunctionLiteralAST*>(expr)) {
-        // AIDEV-TODO: remove in phase 4 of plans/function-types.md, when annotations take effect
-        const char* unsupported = "type annotations are not supported yet";
-        for (const auto& p : fnLit->getParams()) {
-            if (p.type) throw ParseError(unsupported, p.location);
-        }
-        if (fnLit->getResultType()) throw ParseError(unsupported, fnLit->getFnLocation());
-
-        // Check for duplicate parameter names
-        std::set<std::string> seenNames;
-        for (const auto& p : fnLit->getParams()) {
-            if (!seenNames.insert(p.name).second) {
-                throw ParseError("duplicate parameter name '" + p.name + "'", p.location);
-            }
-        }
-
-        // Validate captures: each must exist in outer scope and be mutable
-        std::vector<std::pair<std::string, SymbolInfo>> captured;
-        for (const auto& cap : fnLit->getCaptures()) {
-            // seenNames also collects capture names, so mut(c, c) is caught too
-            if (!seenNames.insert(cap.name).second) {
-                throw ParseError("captured variable '" + cap.name +
-                                     "' has the same name as a parameter or another capture",
-                                 cap.location);
-            }
-            auto* info = env.lookup(cap.name);
-            if (!info) {
-                throw ParseError(
-                    "captured variable '" + cap.name + "' is not declared in the enclosing scope",
-                    cap.location);
-            }
-            if (!info->is_mutable) {
-                throw ParseError(
-                    "captured variable '" + cap.name + "' must be declared mutable; consider 'mut " + cap.name + "'",
-                    cap.location);
-            }
-            if (env.isOutsideCurrentFunction(cap.name)) {
-                throw ParseError(
-                    "captured variable '" + cap.name + "' must also be captured by the enclosing function"
-                    "\nhelp: add 'mut(" + cap.name + ")' to the enclosing function",
-                    cap.location);
-            }
-            captured.emplace_back(cap.name, *info);
-        }
-
-        // Type-check body in function scope with params declared
-        env.enterFunction();
-        for (const auto& [name, info] : captured) {
-            env.declare(name, /*is_mutable=*/true, info.declLoc, info.type);
-        }
-        for (const auto& p : fnLit->getParams()) {
-            env.declare(p.name, p.is_mutable, p.location, TypeKind::Float, /*isParam=*/true);
-        }
-        auto* bodyExpr = dynamic_cast<ExprAST*>(fnLit->getBody());
-        if (bodyExpr && !dynamic_cast<AssignmentExprAST*>(bodyExpr)) {
-            rejectString(inferExprType(bodyExpr, env, filename), "function cannot return a string",
-                         fnLit->getFnLocation());
-        } else {
-            typeCheckNode(fnLit->getBody(), env, filename);
-        }
-        env.exitFunction();
-
-        return signatureOf(fnLit);
+        return inferFunctionType(fnLit, env, filename, /*isRecursive=*/false);
     }
 
     if (auto call = dynamic_cast<FunctionCallAST*>(expr)) {
-        // Infer callee type and check arity if known
-        Type calleeType = inferExprType(call->getCallee(), env, filename);
-        // Float is allowed: function values received as parameters or results are typed float
-        if (!calleeType.isFunction() && calleeType.kind != TypeKind::Float) {
-            throw ParseError(std::string("cannot call a value of type ") + toTypeName(calleeType.kind),
-                             call->getCallLocation());
-        }
-        if (calleeType.isFunction()) {
-            int expected = static_cast<int>(calleeType.params.size());
-            int actual = static_cast<int>(call->getArgs().size());
-            if (actual != expected) {
-                throw ParseError(
-                    "function expects " + std::to_string(expected) +
-                    " argument(s) but " + std::to_string(actual) + " were provided",
-                    call->getCallLocation());
-            }
-        }
-        // Type-check arguments
-        for (const auto& arg : call->getArgs()) {
-            rejectString(inferExprType(arg.get(), env, filename), "string cannot be passed to a function",
-                         call->getCallLocation());
-        }
-        return calleeType.isFunction() ? *calleeType.result : Type(TypeKind::Float);
+        return inferCallType(call, env, filename);
     }
 
     return TypeKind::Float;
+}
+
+// isRecursive: the body refers to the variable the function is being assigned to
+Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::string& filename, bool isRecursive) {
+    if (usesString(fnLit->getSignature())) {
+        throw ParseError("string parameters and results are not supported yet", fnLit->getFnLocation());
+    }
+    if (isRecursive && hasAnnotatedParam(fnLit) && !fnLit->getResultType()) {
+        throw ParseError("recursive function needs a result type"
+                         "\nhelp: add '-> type' before the function body", fnLit->getFnLocation());
+    }
+
+    // Check for duplicate parameter names
+    std::set<std::string> seenNames;
+    for (const auto& p : fnLit->getParams()) {
+        if (!seenNames.insert(p.name).second) {
+            throw ParseError("duplicate parameter name '" + p.name + "'", p.location);
+        }
+    }
+
+    // Validate captures: each must exist in outer scope and be mutable
+    std::vector<std::pair<std::string, SymbolInfo>> captured;
+    for (const auto& cap : fnLit->getCaptures()) {
+        // seenNames also collects capture names, so mut(c, c) is caught too
+        if (!seenNames.insert(cap.name).second) {
+            throw ParseError("captured variable '" + cap.name +
+                                 "' has the same name as a parameter or another capture",
+                             cap.location);
+        }
+        auto* info = env.lookup(cap.name);
+        if (!info) {
+            throw ParseError(
+                "captured variable '" + cap.name + "' is not declared in the enclosing scope",
+                cap.location);
+        }
+        if (!info->is_mutable) {
+            throw ParseError(
+                "captured variable '" + cap.name + "' must be declared mutable; consider 'mut " + cap.name + "'",
+                cap.location);
+        }
+        if (env.isOutsideCurrentFunction(cap.name)) {
+            throw ParseError(
+                "captured variable '" + cap.name + "' must also be captured by the enclosing function"
+                "\nhelp: add 'mut(" + cap.name + ")' to the enclosing function",
+                cap.location);
+        }
+        captured.emplace_back(cap.name, *info);
+    }
+
+    // Type-check body in function scope with params declared
+    env.enterFunction();
+    for (const auto& [name, info] : captured) {
+        env.declare(name, /*is_mutable=*/true, info.declLoc, info.type);
+    }
+    for (const auto& p : fnLit->getParams()) {
+        env.declare(p.name, p.is_mutable, p.location, p.type.value_or(TypeKind::Float), /*isParam=*/true);
+    }
+    auto* bodyExpr = dynamic_cast<ExprAST*>(fnLit->getBody());
+    if (bodyExpr && !dynamic_cast<AssignmentExprAST*>(bodyExpr)) {
+        Type type = inferExprType(bodyExpr, env, filename);
+        rejectString(type, "function cannot return a string", fnLit->getFnLocation());
+        env.returns().values.push_back({std::move(type), fnLit->getFnLocation()});
+    } else {
+        typeCheckNode(fnLit->getBody(), env, filename);
+    }
+    Returns returns = env.exitFunction();
+
+    Type signature = Type::function(fnLit->getSignature().params, resolveResultType(fnLit, returns, isRecursive));
+    fnLit->setSignature(signature);
+    return signature;
+}
+
+Type inferCallType(FunctionCallAST* call, TypeEnv& env, const std::string& filename) {
+    Type callee = inferExprType(call->getCallee(), env, filename);
+    if (!callee.isFunction()) {
+        std::string msg = "cannot call a value of type " + callee.toString();
+        auto* var = dynamic_cast<VariableExprAST*>(call->getCallee());
+        auto* symbol = var ? env.lookup(var->getName()) : nullptr;
+        if (symbol && symbol->is_parameter) {
+            Type suggestion = Type::function(std::vector<Type>(call->getArgs().size(), TypeKind::Float), TypeKind::Float);
+            msg += "\nhelp: annotate the parameter with a function type: '" + var->getName() + ": " +
+                   suggestion.toString() + "'";
+        }
+        throw ParseError(msg, call->getCallLocation());
+    }
+
+    const auto& args = call->getArgs();
+    if (args.size() != callee.params.size()) {
+        throw ParseError("function expects " + std::to_string(callee.params.size()) + " argument(s) but " +
+                             std::to_string(args.size()) + " were provided", call->getCallLocation());
+    }
+    for (size_t i = 0; i < args.size(); ++i) {
+        Type arg = inferExprType(args[i].get(), env, filename);
+        rejectString(arg, "string cannot be passed to a function", call->getCallLocation());
+        if (!isAssignable(callee.params[i], arg)) {
+            throw ParseError("mismatched types in argument " + std::to_string(i + 1) +
+                                 mismatchHelp(callee.params[i], arg), call->getCallLocation());
+        }
+    }
+    call->setSignature(callee);
+    return *callee.result;
+}
+
+void checkCondition(const Type& type, const SourceLocation& loc) {
+    rejectString(type, "condition cannot be a string", loc);
+    rejectFunction(type, "condition cannot be a function", loc);
 }
 
 void typeCheckExpr(ExprAST* expr, TypeEnv& env, const std::string& filename) {
@@ -289,12 +402,14 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
             // Detect self-referential function literal (recursive function):
             // if RHS is a fn literal that references the LHS name in its body,
             // pre-declare name as Function in the current scope so the body can see it.
-            if (!isMutDecl && !env.lookupCurrent(name)) {
+            // An outer mutable variable is assigned instead, so it takes the normal flow below.
+            auto* existing = env.lookup(name);
+            if (!isMutDecl && !env.lookupCurrent(name) && !(existing && existing->is_mutable)) {
                 if (auto* fnLit = dynamic_cast<FunctionLiteralAST*>(assign->getValue())) {
                     if (functionBodyReferencesVar(fnLit, name)) {
                         env.declare(name, /*is_mutable=*/false, assign->getNameLocation(),
-                                    signatureOf(fnLit));
-                        inferExprType(assign->getValue(), env, filename);
+                                    fnLit->getSignature());
+                        inferFunctionType(fnLit, env, filename, /*isRecursive=*/true);
                         return;  // declaration already in place; skip normal flow
                     }
                 }
@@ -371,17 +486,17 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
 
     // Print statement
     if (auto print = dynamic_cast<PrintStmtAST*>(node)) {
-        typeCheckExpr(print->getFormatExpr(), env, filename);
+        const char* message = "cannot print a function\nhelp: call it to print its result";
+        rejectFunction(inferExprType(print->getFormatExpr(), env, filename), message, print->getPrintLocation());
         for (const auto& arg : print->getArgs()) {
-            typeCheckExpr(arg.get(), env, filename);
+            rejectFunction(inferExprType(arg.get(), env, filename), message, print->getPrintLocation());
         }
         return;
     }
 
     // If statement (blocks handle scoping)
     if (auto ifs = dynamic_cast<IfStmtAST*>(node)) {
-        rejectString(inferExprType(ifs->getCondition(), env, filename), "condition cannot be a string",
-                     ifs->getIfLocation());
+        checkCondition(inferExprType(ifs->getCondition(), env, filename), ifs->getIfLocation());
         // then
         env.enterScope();
         typeCheckNode(ifs->getThenStmt(), env, filename);
@@ -395,8 +510,7 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
 
     // While statement
     if (auto wh = dynamic_cast<WhileStmtAST*>(node)) {
-        rejectString(inferExprType(wh->getCondition(), env, filename), "condition cannot be a string",
-                     wh->getWhileLocation());
+        checkCondition(inferExprType(wh->getCondition(), env, filename), wh->getWhileLocation());
         env.enterScope();
         typeCheckNode(wh->getBody(), env, filename);
         env.exitScope();
@@ -406,8 +520,11 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
     // Return statement: validate the return expression if present
     if (auto ret = dynamic_cast<ReturnStmtAST*>(node)) {
         if (ret->hasValue()) {
-            rejectString(inferExprType(ret->getValue(), env, filename), "function cannot return a string",
-                         ret->getReturnLocation());
+            Type type = inferExprType(ret->getValue(), env, filename);
+            rejectString(type, "function cannot return a string", ret->getReturnLocation());
+            env.returns().values.push_back({std::move(type), ret->getReturnLocation()});
+        } else {
+            env.returns().withoutValue = ret->getReturnLocation();
         }
         return;
     }

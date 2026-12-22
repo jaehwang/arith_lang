@@ -115,7 +115,6 @@ Parameters and results can be annotated. A parameter without an annotation is a 
 inc = fn(n: int) -> int { return n + 1; };
 print inc(41);        // 42
 ```
-Annotations (`<return_type>` and `":" <type>`) are specified but not implemented yet.
 See [types.md](types.md#functions) for the rules.
 
 #### Mutable Parameters

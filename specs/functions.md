@@ -64,7 +64,6 @@ process = fn(mut x, y) {
 ### 1. Basic Function Types
 
 ```k
-// Specified in types.md, not implemented yet
 add = fn(x: float, y: float) -> float => x + y;   // fn(float, float) -> float
 predicate = fn(x: float) -> bool => x > 0;        // fn(float) -> bool
 transformer = fn(x) => x * 2;                     // fn(float) -> float

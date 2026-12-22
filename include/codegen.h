@@ -4,6 +4,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Value.h"
 #include "lexer.h"
+#include "types.h"
 #include <map>
 #include <memory>
 #include <vector>
@@ -102,13 +103,16 @@ public:
     llvm::Function* getMallocDeclaration();
 
     // AIDEV-NOTE: Value types are identified by LLVM type:
-    // i64=Int, double=Float or function value, i1=Bool, ptr=String.
-    // Conversions throw std::runtime_error for non-numeric (String) values.
+    // i64=Int, double=Float, i1=Bool, ptr=String or function value (the type checker tells them apart).
+    // Conversions throw std::runtime_error for non-numeric (ptr) values.
     llvm::Value* toInt(llvm::Value* v);    // Bool: 0/1, Float: truncate toward zero (saturating)
     llvm::Value* toFloat(llvm::Value* v);  // Bool: 0.0/1.0
     llvm::Value* toBool(llvm::Value* v);   // v != 0
     // Implicit conversion to a variable's type: widening only (Bool -> Int -> Float)
     llvm::Value* promoteTo(llvm::Value* v, llvm::Type* target);
+    llvm::Type* toLLVMType(const Type& type);
+    // LLVM type of the code behind a function value: the parameters followed by the env pointer
+    llvm::FunctionType* toLLVMFunctionType(const Type& signature);
     
     // Self-referential function support (for recursive functions)
     void setPendingSelfRefVar(const std::string& name) { pendingSelfRefVar = name; }

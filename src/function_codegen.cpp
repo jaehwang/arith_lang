@@ -111,7 +111,7 @@ static std::vector<std::string> computeFreeVars(const FunctionLiteralAST* fn, Co
 }
 
 // AIDEV-NOTE: Closure bundle encoding:
-// Each function value is a double encoding a ptr to a 2-element i64 bundle:
+// Each function value is a ptr to a 2-element i64 bundle:
 //   bundle[0] = LLVM function pointer (as i64)
 //   bundle[1] = env pointer (as i64, 0 = no captures)
 // The env is a heap-allocated array of 8-byte slots: N_free values, then N_mut i64 ptr values.
@@ -164,11 +164,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
     // Save current insert point to restore after inner function body generation
     auto* savedBlock = cg.getBuilder().GetInsertBlock();
 
-    // Build LLVM function type: double(double p1, ..., ptr env)
-    std::vector<llvm::Type*> paramTypes(params.size(), llvm::Type::getDoubleTy(cg.getContext()));
-    paramTypes.push_back(llvm::PointerType::getUnqual(cg.getContext()));  // env ptr
-    auto* funcType = llvm::FunctionType::get(
-        llvm::Type::getDoubleTy(cg.getContext()), paramTypes, /*isVarArg=*/false);
+    auto* funcType = cg.toLLVMFunctionType(signature);
 
     std::string fnName = "__fn_" + std::to_string(fnCounter++);
     auto* func = llvm::Function::Create(
@@ -194,7 +190,8 @@ llvm::Value* FunctionLiteralAST::codegen() {
         int i = 0;
         for (auto& arg : func->args()) {
             if (i < (int)params.size()) {
-                auto* alloca = cg.declareVariable(params[i].name, params[i].is_mutable, params[i].location);
+                auto* alloca = cg.declareVariable(params[i].name, params[i].is_mutable, params[i].location,
+                                                  arg.getType());
                 cg.setInitStore(params[i].name, cg.getBuilder().CreateStore(&arg, alloca));
                 ++i;
             }
@@ -266,13 +263,9 @@ llvm::Value* FunctionLiteralAST::codegen() {
             llvm::Type::getInt64Ty(cg.getContext()), selfBundleMem, 1, "self_bundle_slot1");
         cg.getBuilder().CreateStore(selfEnvPtrI64, selfSlot1);
 
-        auto* selfBundlePtrI64 = cg.getBuilder().CreatePtrToInt(
-            selfBundleMem, llvm::Type::getInt64Ty(cg.getContext()), "self_bundle_i64");
-        auto* selfBundleDouble = cg.getBuilder().CreateBitCast(
-            selfBundlePtrI64, llvm::Type::getDoubleTy(cg.getContext()), "self_bundle_double");
-
-        auto* selfAlloca = cg.declareVariable(selfRefVar, /*is_mutable=*/false, SourceLocation{});
-        cg.getBuilder().CreateStore(selfBundleDouble, selfAlloca);
+        auto* selfAlloca = cg.declareVariable(selfRefVar, /*is_mutable=*/false, SourceLocation{},
+                                              selfBundleMem->getType());
+        cg.getBuilder().CreateStore(selfBundleMem, selfAlloca);
     }
 
     // Codegen the body
@@ -284,16 +277,16 @@ llvm::Value* FunctionLiteralAST::codegen() {
         // Block-style: statements generate code; ReturnStmtAST emits ret directly
         body->codegen();
         if (!cg.getBuilder().GetInsertBlock()->getTerminator()) {
-            // Fallthrough: implicit ret 0.0
-            cg.getBuilder().CreateRet(
-                llvm::ConstantFP::get(cg.getContext(), llvm::APFloat(0.0)));
+            // Fallthrough: implicit return of zero. The type checker allows it for numbers only;
+            // for other results this block is unreachable.
+            cg.getBuilder().CreateRet(llvm::Constant::getNullValue(funcType->getReturnType()));
         }
     }
 
     cg.exitScope();
 
     if (bodyVal) {
-        cg.getBuilder().CreateRet(cg.toFloat(bodyVal));
+        cg.getBuilder().CreateRet(cg.promoteTo(bodyVal, funcType->getReturnType()));
     }
 
     // Restore the caller's insert point
@@ -348,28 +341,18 @@ llvm::Value* FunctionLiteralAST::codegen() {
         llvm::Type::getInt64Ty(cg.getContext()), bundleMem, 1, "bundle_slot1");
     cg.getBuilder().CreateStore(envPtrI64, slot1);
 
-    // Encode bundle pointer as double: ptr -> i64 -> double
-    auto* bundlePtrI64 = cg.getBuilder().CreatePtrToInt(
-        bundleMem, llvm::Type::getInt64Ty(cg.getContext()), "bundle_i64");
-    return cg.getBuilder().CreateBitCast(
-        bundlePtrI64, llvm::Type::getDoubleTy(cg.getContext()), "bundle_double");
+    return bundleMem;
 }
 
 llvm::Value* FunctionCallAST::codegen() {
     auto& cg = getCodeGen();
 
-    // Codegen the callee expression (closure bundle pointer encoded as double)
-    llvm::Value* calleeVal = callee->codegen();
-    if (!calleeVal) return nullptr;
-    if (!calleeVal->getType()->isDoubleTy()) {
+    // The callee is a pointer to its closure bundle
+    llvm::Value* bundle = callee->codegen();
+    if (!bundle) return nullptr;
+    if (!bundle->getType()->isPointerTy()) {
         throw std::runtime_error("called value is not a function");
     }
-
-    // Decode bundle pointer: double -> i64 -> ptr
-    auto* bundlePtrI64 = cg.getBuilder().CreateBitCast(
-        calleeVal, llvm::Type::getInt64Ty(cg.getContext()), "bundle_i64");
-    auto* bundle = cg.getBuilder().CreateIntToPtr(
-        bundlePtrI64, llvm::PointerType::getUnqual(cg.getContext()), "bundle_ptr");
 
     // Load fn_ptr_i64 from bundle[0], then convert to function pointer
     auto* fnPtrI64 = cg.getBuilder().CreateLoad(
@@ -385,34 +368,30 @@ llvm::Value* FunctionCallAST::codegen() {
     auto* envPtr = cg.getBuilder().CreateIntToPtr(
         envPtrI64, llvm::PointerType::getUnqual(cg.getContext()), "env_ptr");
 
-    // Codegen user arguments
+    // Codegen user arguments, widened to the parameter types
+    auto* funcType = cg.toLLVMFunctionType(signature);
     std::vector<llvm::Value*> argValues;
     argValues.reserve(args.size() + 1);
     for (const auto& arg : args) {
         auto* v = arg->codegen();
         if (!v) return nullptr;
-        argValues.push_back(cg.toFloat(v));  // parameters are always Float
+        argValues.push_back(cg.promoteTo(v, funcType->getParamType(argValues.size())));
     }
     argValues.push_back(envPtr);  // env pointer is the last argument
-
-    // Build function type: double(double*N, ptr)
-    std::vector<llvm::Type*> paramTypes(args.size(), llvm::Type::getDoubleTy(cg.getContext()));
-    paramTypes.push_back(llvm::PointerType::getUnqual(cg.getContext()));
-    auto* funcType = llvm::FunctionType::get(
-        llvm::Type::getDoubleTy(cg.getContext()), paramTypes, /*isVarArg=*/false);
 
     return cg.getBuilder().CreateCall(funcType, fnPtr, argValues, "calltmp");
 }
 
 llvm::Value* ReturnStmtAST::codegen() {
     auto& cg = getCodeGen();
+    auto* retType = cg.getBuilder().GetInsertBlock()->getParent()->getReturnType();
     llvm::Value* retVal;
     if (value) {
         retVal = value->codegen();
         if (!retVal) return nullptr;
-        retVal = cg.toFloat(retVal);  // functions always return Float
+        retVal = cg.promoteTo(retVal, retType);
     } else {
-        retVal = llvm::ConstantFP::get(cg.getContext(), llvm::APFloat(0.0));
+        retVal = llvm::Constant::getNullValue(retType);
     }
     cg.getBuilder().CreateRet(retVal);
     return retVal;
