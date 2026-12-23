@@ -425,6 +425,12 @@ Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::strin
         env.returns().values.push_back({std::move(type), fnLit->getFnLocation()});
     } else {
         typeCheckNode(fnLit->getBody(), env, filename);
+        if (auto* assign = dynamic_cast<AssignmentExprAST*>(bodyExpr)) {
+            // The result is the assigned value, converted to the type of the variable
+            auto* target = env.lookup(assign->getVarName());
+            if (target->is_broken) throw BrokenSymbolUse{};
+            env.returns().values.push_back({target->type, assign->getNameLocation()});
+        }
     }
     Returns returns = env.exitFunction();
     if (returns.hasBroken && !fnLit->getResultType()) throw BrokenSymbolUse{};  // result type is unknown

@@ -321,3 +321,11 @@ TEST(MultipleErrors, FailedAssignmentKeepsTheVariable) {
     EXPECT_EQ(errorPlaces("mut a = 1;\na = x1;\na = \"s\";\nprint a + 1;"), "2:5 3:1");
     EXPECT_EQ(errorPlaces("f = fn(p) {\n  p = x1;\n  return p + 1;\n};\nprint f(1);"), "2:7");
 }
+
+TEST(TypeCheck, AssignmentBodyHasAResultType) {
+    EXPECT_REJECTS("f = fn() -> fn(int) -> int => s = \"a\";", "mismatched types in function result");
+    EXPECT_REJECTS("f = fn(a: int) -> int => q = a * 1.5;", "expected int, found float");
+    EXPECT_REJECTS("mut s = \"x\"; f = fn() mut(s) => s = \"a\"; print f() + 1;", "String literal cannot be used");
+    EXPECT_REJECTS("c = 0; f = fn(p) => p = 1;", "Cannot reassign to immutable");
+    EXPECT_ACCEPTS("mut c = 0; f = fn(n: int) mut(c) -> int => c = n; x = f(1);");
+}
