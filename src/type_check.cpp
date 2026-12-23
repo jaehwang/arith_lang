@@ -74,6 +74,9 @@ public:
         return nullptr;
     }
 
+    // Public names of each module checked so far, by module path
+    std::map<std::string, std::map<std::string, SymbolInfo>> moduleExports;
+
     // Declare/overwrite in current scope (shadowing allowed)
     void declare(const std::string& name, bool is_mutable, const SourceLocation& loc,
                  Type type, bool isParam = false) {
@@ -122,6 +125,49 @@ void checkMutation(SymbolInfo& target, const Type& rhs, const AssignmentExprAST*
             msg += " or declare '" + assign->getVarName() + "' as " + rhs.toString();
         }
         throw ParseError(msg, assign->getNameLocation());
+    }
+}
+
+// Declares the names of an import statement in the current (module) scope
+void bindImports(const ImportStmtAST& imp, TypeEnv& env) {
+    const auto& exports = env.moduleExports[imp.getResolvedPath()];
+    for (const auto& sym : imp.getSymbols()) {
+        auto it = exports.find(sym.name);
+        if (it == exports.end()) {
+            std::string msg = "'" + sym.name + "' is not exported by module '" + imp.getModuleName() + "'";
+            std::string names;
+            for (const auto& entry : exports) names += (names.empty() ? "" : ", ") + entry.first;
+            if (!names.empty()) msg += "\nnote: available exports: " + names;
+            throw ParseError(msg, sym.location);
+        }
+        if (sym.is_mutable && !it->second.is_mutable) {
+            throw ParseError("cannot import '" + sym.name + "' as mutable\nhelp: it is not declared with 'mut' in module '" +
+                                 imp.getModuleName() + "'", sym.location);
+        }
+        if (env.lookupCurrent(sym.localName())) {
+            throw ParseError("name '" + sym.localName() + "' imported multiple times\nhelp: use an alias: '" +
+                                 sym.name + " as other_name'", sym.location);
+        }
+        env.declare(sym.localName(), sym.is_mutable, sym.location, it->second.type);
+    }
+}
+
+// Records what a module makes public. Runs at the end of the module, so an export list may come
+// before the declarations it names.
+void collectExports(const ProgramAST& module, TypeEnv& env) {
+    auto& exports = env.moduleExports[module.getModulePath()];
+    for (const auto& stmt : module.getStatements()) {
+        auto* exp = dynamic_cast<ExportStmtAST*>(stmt.get());
+        if (!exp) continue;
+        for (const auto& sym : exp->getExportedNames()) {
+            auto* info = env.lookupCurrent(sym.name);
+            if (!info) {
+                throw ParseError("cannot export '" + sym.name + "': it is not declared in this module", sym.location);
+            }
+            if (!exports.emplace(sym.publicName(), *info).second) {
+                throw ParseError("name '" + sym.publicName() + "' exported multiple times", sym.location);
+            }
+        }
     }
 }
 
@@ -527,13 +573,22 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
         return;
     }
 
-    // Program: global scope
-    // Program: global scope
+    // Export: the declaration belongs to the module scope; collectExports makes it public
+    if (auto exp = dynamic_cast<ExportStmtAST*>(node)) {
+        if (exp->getDeclaration()) typeCheckNode(exp->getDeclaration(), env, filename);
+        return;
+    }
+
+    // Program: global scope. Each module is a program of its own and sees only what it imports.
     if (auto program = dynamic_cast<ProgramAST*>(node)) {
         env.enterScope();
+        for (const auto& imp : program->getImports()) {
+            bindImports(*imp, env);
+        }
         for (const auto& stmt : program->getStatements()) {
             typeCheckNode(stmt.get(), env, filename);
         }
+        if (!program->getModulePath().empty()) collectExports(*program, env);
         env.exitScope();
         return;
     }
