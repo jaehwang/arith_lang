@@ -124,3 +124,22 @@ TEST_F(ModuleTest, MutableImports) {
                        "main.k:1:46: captured variable 'c' is a read-only import\nhelp: import it as mutable: 'mut count as c'");
     EXPECT_STARTS_WITH(check("import { mut fixed } from \"a\";"), "main.k:1:14: cannot import 'fixed' as mutable");
 }
+
+TEST_F(ModuleTest, ReportsErrorsOfAllModules) {
+    auto count = [&](const std::string& source) -> size_t {
+        try {
+            typeCheck(resolveMain(source).get(), "main.k");
+        } catch (const ParseErrors& e) {
+            return e.all().size();
+        }
+        return 0;
+    };
+    write("a.k", "export x = nope; export f = fn() => x; export { gone };");
+    write("bad.k", "x = (1;");
+    // x and f are broken by the first error in a.k, so importing them adds none
+    EXPECT_EQ(count("import { x, mut f, gone } from \"a\"; print x; f(1, 2); f = gone;"), 2u);
+    EXPECT_EQ(count("import { x, missing, other } from \"a\"; print missing + other;"), 4u);
+    // Syntax errors stop before type checking and are reported once per module
+    write("b.k", "import { x } from \"bad\"; export y = nope;");
+    EXPECT_EQ(count("import { x } from \"bad\"; import { y } from \"b\"; import { z } from \"none\";"), 2u);
+}

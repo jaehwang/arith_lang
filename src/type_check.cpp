@@ -1,6 +1,6 @@
 #include "type_check.h"
 #include "function_ast.h"
-#include "parser.h" // for ParseError and SourceLocation
+#include "parse_error.h"
 #include "types.h"
 #include <stdexcept>
 #include <map>
@@ -17,7 +17,12 @@ struct SymbolInfo {
     // Where this symbol was first declared/bound (for diagnostics)
     SourceLocation declLoc{};
     Type type;
+    bool is_broken = false;     // its declaration has an error, so the type is unknown
 };
+
+// Thrown when an expression uses a broken symbol. The error was reported at the declaration, so the
+// statement is skipped without another one.
+struct BrokenSymbolUse {};
 
 // What the return statements of one function return
 struct Returns {
@@ -27,6 +32,7 @@ struct Returns {
     };
     std::vector<Value> values;
     std::optional<SourceLocation> withoutValue;  // the last plain 'return;'
+    bool hasBroken = false;                      // a return value has an error
 };
 
 class TypeEnv {
@@ -74,6 +80,32 @@ public:
         if (it != scopes.back().end()) return &it->second;
         return nullptr;
     }
+
+    // Declare a symbol whose declaration has an error
+    void declareBroken(const std::string& name, bool is_mutable, const SourceLocation& loc) {
+        declare(name, is_mutable, loc, TypeKind::Float);
+        scopes.back()[name].is_broken = true;
+    }
+
+    // Runs check. If it fails, records the error, leaves the scopes check entered and returns false.
+    template <typename Check>
+    bool guarded(Check check) {
+        const size_t scopeCount = scopes.size();
+        const size_t functionCount = functionBases.size();
+        try {
+            check();
+            return true;
+        } catch (const ParseError& e) {
+            errors.add(e);
+        } catch (const BrokenSymbolUse&) {
+        }
+        scopes.resize(scopeCount);
+        functionBases.resize(functionCount);
+        returnStack.resize(functionCount);
+        return false;
+    }
+
+    ErrorList errors;
 
     // Public names of each module checked so far, by module path
     std::map<std::string, std::map<std::string, SymbolInfo>> moduleExports;
@@ -129,30 +161,29 @@ void checkMutation(SymbolInfo& target, const Type& rhs, const AssignmentExprAST*
     }
 }
 
-// Declares the names of an import statement in the current (module) scope
-void bindImports(const ImportStmtAST& imp, TypeEnv& env) {
+// Declares one name of an import statement in the current (module) scope
+void bindImport(const ImportStmtAST& imp, const ImportedSymbol& sym, TypeEnv& env) {
     const auto& exports = env.moduleExports[imp.getResolvedPath()];
-    for (const auto& sym : imp.getSymbols()) {
-        auto it = exports.find(sym.name);
-        if (it == exports.end()) {
-            std::string msg = "'" + sym.name + "' is not exported by module '" + imp.getModuleName() + "'";
-            std::string names;
-            for (const auto& entry : exports) names += (names.empty() ? "" : ", ") + entry.first;
-            if (!names.empty()) msg += "\nnote: available exports: " + names;
-            throw ParseError(msg, sym.location);
-        }
-        if (sym.is_mutable && !it->second.is_mutable) {
-            throw ParseError("cannot import '" + sym.name + "' as mutable\nhelp: it is not declared with 'mut' in module '" +
-                                 imp.getModuleName() + "'", sym.location);
-        }
-        if (env.lookupCurrent(sym.localName())) {
-            throw ParseError("name '" + sym.localName() + "' imported multiple times\nhelp: use an alias: '" +
-                                 sym.name + " as other_name'", sym.location);
-        }
-        env.declare(sym.localName(), sym.is_mutable, sym.location, it->second.type);
-        env.lookupCurrent(sym.localName())->importedAs =
-            "mut " + sym.name + (sym.alias.empty() ? "" : " as " + sym.alias);
+    auto it = exports.find(sym.name);
+    if (it == exports.end()) {
+        std::string msg = "'" + sym.name + "' is not exported by module '" + imp.getModuleName() + "'";
+        std::string names;
+        for (const auto& entry : exports) names += (names.empty() ? "" : ", ") + entry.first;
+        if (!names.empty()) msg += "\nnote: available exports: " + names;
+        throw ParseError(msg, sym.location);
     }
+    if (sym.is_mutable && !it->second.is_mutable && !it->second.is_broken) {
+        throw ParseError("cannot import '" + sym.name + "' as mutable\nhelp: it is not declared with 'mut' in module '" +
+                             imp.getModuleName() + "'", sym.location);
+    }
+    if (env.lookupCurrent(sym.localName())) {
+        throw ParseError("name '" + sym.localName() + "' imported multiple times\nhelp: use an alias: '" +
+                             sym.name + " as other_name'", sym.location);
+    }
+    env.declare(sym.localName(), sym.is_mutable, sym.location, it->second.type);
+    auto* info = env.lookupCurrent(sym.localName());
+    info->importedAs = "mut " + sym.name + (sym.alias.empty() ? "" : " as " + sym.alias);
+    info->is_broken = it->second.is_broken;
 }
 
 // Records what a module makes public. Runs at the end of the module, so an export list may come
@@ -163,13 +194,17 @@ void collectExports(const ProgramAST& module, TypeEnv& env) {
         auto* exp = dynamic_cast<ExportStmtAST*>(stmt.get());
         if (!exp) continue;
         for (const auto& sym : exp->getExportedNames()) {
-            auto* info = env.lookupCurrent(sym.name);
-            if (!info) {
-                throw ParseError("cannot export '" + sym.name + "': it is not declared in this module", sym.location);
-            }
-            if (!exports.emplace(sym.publicName(), *info).second) {
-                throw ParseError("name '" + sym.publicName() + "' exported multiple times", sym.location);
-            }
+            env.guarded([&] {
+                auto* info = env.lookupCurrent(sym.name);
+                if (!info) {
+                    // Importers of this name need no error of their own
+                    exports[sym.publicName()].is_broken = true;
+                    throw ParseError("cannot export '" + sym.name + "': it is not declared in this module", sym.location);
+                }
+                if (!exports.emplace(sym.publicName(), *info).second) {
+                    throw ParseError("name '" + sym.publicName() + "' exported multiple times", sym.location);
+                }
+            });
         }
     }
 }
@@ -273,6 +308,7 @@ Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
         if (!info) {
             throw ParseError("cannot find value '" + var->getName() + "' in this scope", var->getNameLocation());
         }
+        if (info->is_broken) throw BrokenSymbolUse{};
         return info->type;
     }
 
@@ -352,6 +388,10 @@ Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::strin
                 "captured variable '" + cap.name + "' is not declared in the enclosing scope",
                 cap.location);
         }
+        if (info->is_broken) {
+            captured.emplace_back(cap.name, *info);
+            continue;
+        }
         if (!info->is_mutable && !info->importedAs.empty()) {
             throw ParseError("captured variable '" + cap.name + "' is a read-only import\nhelp: import it as mutable: '" +
                                  info->importedAs + "'", cap.location);
@@ -374,6 +414,7 @@ Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::strin
     env.enterFunction();
     for (const auto& [name, info] : captured) {
         env.declare(name, /*is_mutable=*/true, info.declLoc, info.type);
+        env.lookupCurrent(name)->is_broken = info.is_broken;
     }
     for (const auto& p : fnLit->getParams()) {
         env.declare(p.name, p.is_mutable, p.location, p.type.value_or(TypeKind::Float), /*isParam=*/true);
@@ -386,6 +427,7 @@ Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::strin
         typeCheckNode(fnLit->getBody(), env, filename);
     }
     Returns returns = env.exitFunction();
+    if (returns.hasBroken && !fnLit->getResultType()) throw BrokenSymbolUse{};  // result type is unknown
 
     Type signature = Type::function(fnLit->getSignature().params, resolveResultType(fnLit, returns, isRecursive));
     fnLit->setSignature(signature);
@@ -431,6 +473,34 @@ void typeCheckExpr(ExprAST* expr, TypeEnv& env, const std::string& filename) {
     (void)inferExprType(expr, env, filename);
 }
 
+// Checks one statement of a block or program. After an error, checking continues with the next statement;
+// what the failed one declares is marked as broken so that its uses do not cause more errors.
+void checkStatement(ASTNode* stmt, TypeEnv& env, const std::string& filename) {
+    if (env.guarded([&] { typeCheckNode(stmt, env, filename); })) return;
+
+    if (dynamic_cast<ReturnStmtAST*>(stmt)) {
+        env.returns().hasBroken = true;
+        return;
+    }
+    if (auto* exp = dynamic_cast<ExportStmtAST*>(stmt)) stmt = exp->getDeclaration();
+    auto* assign = dynamic_cast<AssignmentExprAST*>(stmt);
+    if (!assign) return;
+
+    const std::string& name = assign->getVarName();
+    const SourceLocation& loc = assign->getNameLocation();
+    auto isDeclaration = [&] {
+        if (assign->isMutableDeclaration()) return true;
+        if (auto* current = env.lookupCurrent(name)) {
+            // A recursive function is declared before its body is checked
+            return current->declLoc.file == loc.file && current->declLoc.line == loc.line &&
+                   current->declLoc.column == loc.column;
+        }
+        auto* outer = env.lookup(name);
+        return !outer || (!outer->is_mutable && !outer->is_parameter);
+    };
+    if (isDeclaration()) env.declareBroken(name, assign->isMutableDeclaration(), loc);
+}
+
 void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
     if (!node) return;
 
@@ -459,6 +529,11 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
 
             // First infer RHS expression type (validates subexpressions)
             Type rhsType = inferExprType(assign->getValue(), env, filename);
+
+            if (!isMutDecl) {
+                auto* target = env.lookup(name);
+                if (target && target->is_broken) return;  // nothing to check the value against
+            }
 
             if (isMutDecl) {
                 // Explicit mutable declaration always declares in current scope
@@ -543,7 +618,9 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
 
     // If statement (blocks handle scoping)
     if (auto ifs = dynamic_cast<IfStmtAST*>(node)) {
-        checkCondition(inferExprType(ifs->getCondition(), env, filename), ifs->getIfLocation());
+        env.guarded([&] {
+            checkCondition(inferExprType(ifs->getCondition(), env, filename), ifs->getIfLocation());
+        });
         // then
         env.enterScope();
         typeCheckNode(ifs->getThenStmt(), env, filename);
@@ -557,7 +634,9 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
 
     // While statement
     if (auto wh = dynamic_cast<WhileStmtAST*>(node)) {
-        checkCondition(inferExprType(wh->getCondition(), env, filename), wh->getWhileLocation());
+        env.guarded([&] {
+            checkCondition(inferExprType(wh->getCondition(), env, filename), wh->getWhileLocation());
+        });
         env.enterScope();
         typeCheckNode(wh->getBody(), env, filename);
         env.exitScope();
@@ -579,7 +658,7 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
     if (auto block = dynamic_cast<BlockAST*>(node)) {
         env.enterScope();
         for (const auto& stmt : block->getStatements()) {
-            typeCheckNode(stmt.get(), env, filename);
+            checkStatement(stmt.get(), env, filename);
         }
         env.exitScope();
         return;
@@ -595,10 +674,15 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
     if (auto program = dynamic_cast<ProgramAST*>(node)) {
         env.enterScope();
         for (const auto& imp : program->getImports()) {
-            bindImports(*imp, env);
+            for (const auto& sym : imp->getSymbols()) {
+                const bool bound = env.guarded([&] { bindImport(*imp, sym, env); });
+                if (!bound && !env.lookupCurrent(sym.localName())) {
+                    env.declareBroken(sym.localName(), sym.is_mutable, sym.location);
+                }
+            }
         }
         for (const auto& stmt : program->getStatements()) {
-            typeCheckNode(stmt.get(), env, filename);
+            checkStatement(stmt.get(), env, filename);
         }
         if (!program->getModulePath().empty()) collectExports(*program, env);
         env.exitScope();
@@ -610,5 +694,6 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
 
 void typeCheck(ASTNode* node, const std::string& filename) {
     TypeEnv env;
-    typeCheckNode(node, env, filename);
+    env.guarded([&] { typeCheckNode(node, env, filename); });
+    env.errors.throwIfAny();
 }

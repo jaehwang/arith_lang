@@ -276,3 +276,48 @@ TEST(TypeCheck, CaptureNamesMustBeUnique) {
     EXPECT_REJECTS("f = fn(a, a) => a;", "duplicate parameter name 'a'");
     EXPECT_ACCEPTS("mut c = 0; mut d = 0; f = fn(a) mut(c, d) { return a + c + d; };");
 }
+
+// Returns the "line:column" of every error, separated by spaces
+static std::string errorPlaces(const std::string& src) {
+    try {
+        Lexer lexer(src, "t.k");
+        Parser parser(lexer);
+        typeCheck(parser.parseProgram().get(), "t.k");
+    } catch (const ParseErrors& e) {
+        std::string places;
+        for (const auto& error : e.all()) {
+            if (!places.empty()) places += " ";
+            places += std::to_string(error.loc.line) + ":" + std::to_string(error.loc.column);
+        }
+        return places;
+    }
+    return "";
+}
+
+TEST(MultipleErrors, EveryStatementIsChecked) {
+    EXPECT_EQ(errorPlaces("a = x1;\nb = 1;\nb = 2;\nprint x2;"), "1:5 3:1 4:7");
+    EXPECT_EQ(errorPlaces("if (x1) {\n  print x2;\n} else {\n  print x3;\n}\nwhile (x4) {\n  print x5;\n}"),
+              "1:5 2:9 4:9 6:8 7:9");
+    EXPECT_EQ(errorPlaces("f = fn(n) {\n  a = x1;\n  g = fn() {\n    print x2;\n  };\n  return n;\n};\nprint x3;"),
+              "2:7 4:11 8:7");
+}
+
+TEST(MultipleErrors, BrokenDeclarationIsReportedOnce) {
+    EXPECT_EQ(errorPlaces("a = x1;\nb = a + 1;\nprint b;\nc = fn() => b;\nprint c();"), "1:5");
+    EXPECT_EQ(errorPlaces("mut a = x1;\na = 5;\na = \"s\";\nf = fn() mut(a) { a = a + 1; return a; };\nprint f();"), "1:9");
+    EXPECT_EQ(errorPlaces("a = 1;\nif (true) {\n  a = x1;\n  a();\n} else { }\na();"), "3:7 6:2");
+}
+
+TEST(MultipleErrors, FunctionWithErrors) {
+    // The result type of f is unknown, so its calls are not checked
+    EXPECT_EQ(errorPlaces("f = fn() {\n  return x1;\n};\ns = f();\nprint s;"), "2:10");
+    EXPECT_EQ(errorPlaces("f = fn(n) {\n  if (n) { return x1; } else { return f(n - 1); }\n};\nprint f(1, 2);"), "2:19");
+    // It is known here
+    EXPECT_EQ(errorPlaces("f = fn() -> int {\n  return x1;\n};\nf(1);"), "2:10 4:2");
+    EXPECT_EQ(errorPlaces("f = fn(n) {\n  print x1;\n  return n;\n};\nf();"), "2:9 5:2");
+}
+
+TEST(MultipleErrors, FailedAssignmentKeepsTheVariable) {
+    EXPECT_EQ(errorPlaces("mut a = 1;\na = x1;\na = \"s\";\nprint a + 1;"), "2:5 3:1");
+    EXPECT_EQ(errorPlaces("f = fn(p) {\n  p = x1;\n  return p + 1;\n};\nprint f(1);"), "2:7");
+}

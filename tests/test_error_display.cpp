@@ -36,6 +36,26 @@ TEST(ErrorDisplayTest, MultipleLines) {
     EXPECT_THAT(output, HasSubstr("  ^"));
 }
 
+TEST(ErrorDisplayTest, SeveralErrors) {
+    auto print = [](int count) {
+        ErrorList list;
+        for (int line = count; line > 0; --line) list.add(ParseError("bad", {"t.k", line, 1}));
+        testing::internal::CaptureStderr();
+        try {
+            list.throwIfAny();
+        } catch (const ParseError& e) {
+            printParseErrors(e, [](const std::string&) -> std::string { throw std::runtime_error("no file"); });
+        }
+        return testing::internal::GetCapturedStderr();
+    };
+    EXPECT_EQ(print(0), "");
+    EXPECT_EQ(print(1), "t.k:1:1: error: bad\n");
+    EXPECT_EQ(print(2), "t.k:1:1: error: bad\nt.k:2:1: error: bad\n2 errors found\n");
+    std::string many = print(11);
+    EXPECT_THAT(many, HasSubstr("t.k:10:1: error: bad\n11 errors found; showing the first 10\n"));
+    EXPECT_THAT(many, ::testing::Not(HasSubstr("t.k:11:1")));
+}
+
 // getLine helper tests
 TEST(GetLineTest, FirstLine) {
     std::string source = "line1\nline2\nline3";
