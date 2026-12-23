@@ -119,6 +119,8 @@ TEST_F(ModuleTest, MutableImports) {
     write("a.k", "export mut count = 0; export fixed = 1;");
     EXPECT_EQ(check("import { mut count } from \"a\"; count = 5; f = fn() mut(count) { count = 6; };"), "");
     EXPECT_STARTS_WITH(check("import { count } from \"a\"; count = 5;"),
-                       "main.k:1:28: Cannot reassign to immutable variable 'count'");
+                       "main.k:1:28: cannot assign to read-only import 'count'\nhelp: import it as mutable: 'mut count'");
+    EXPECT_STARTS_WITH(check("import { count as c } from \"a\"; f = fn() mut(c) { c = 6; };"),
+                       "main.k:1:46: captured variable 'c' is a read-only import\nhelp: import it as mutable: 'mut count as c'");
     EXPECT_STARTS_WITH(check("import { mut fixed } from \"a\";"), "main.k:1:14: cannot import 'fixed' as mutable");
 }

@@ -13,6 +13,7 @@ namespace {
 struct SymbolInfo {
     bool is_mutable = false;
     bool is_parameter = false;  // true for function parameters
+    std::string importedAs{};   // import list entry that would make it mutable, e.g. "mut x as y"; empty if not imported
     // Where this symbol was first declared/bound (for diagnostics)
     SourceLocation declLoc{};
     Type type;
@@ -149,6 +150,8 @@ void bindImports(const ImportStmtAST& imp, TypeEnv& env) {
                                  sym.name + " as other_name'", sym.location);
         }
         env.declare(sym.localName(), sym.is_mutable, sym.location, it->second.type);
+        env.lookupCurrent(sym.localName())->importedAs =
+            "mut " + sym.name + (sym.alias.empty() ? "" : " as " + sym.alias);
     }
 }
 
@@ -349,6 +352,10 @@ Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::strin
                 "captured variable '" + cap.name + "' is not declared in the enclosing scope",
                 cap.location);
         }
+        if (!info->is_mutable && !info->importedAs.empty()) {
+            throw ParseError("captured variable '" + cap.name + "' is a read-only import\nhelp: import it as mutable: '" +
+                                 info->importedAs + "'", cap.location);
+        }
         if (!info->is_mutable) {
             throw ParseError(
                 "captured variable '" + cap.name + "' must be declared mutable; consider 'mut " + cap.name + "'",
@@ -465,6 +472,11 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
                         checkMutation(*cur, rhsType, assign);
                     } else {
                         // Reassignment to an immutable variable in the same scope
+                        if (!cur->importedAs.empty()) {
+                            throw ParseError("cannot assign to read-only import '" + name +
+                                                 "'\nhelp: import it as mutable: '" + cur->importedAs + "'",
+                                             assign->getNameLocation());
+                        }
                         const auto& firstLoc = cur->declLoc;
                         std::string msg = "Cannot reassign to immutable variable '" + name + "'";
                         if (!firstLoc.file.empty()) {
