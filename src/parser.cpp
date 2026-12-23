@@ -348,7 +348,7 @@ std::unique_ptr<ExprAST> Parser::parseFunctionLiteral() {
     if (currentToken.type == TOK_ARROW) {
         getNextToken(); // consume '=>'
 
-        auto bodyExpr = parseExpression();
+        auto bodyExpr = parseAssignment();
         if (!bodyExpr) return nullptr;
 
         return std::make_unique<FunctionLiteralAST>(
@@ -480,6 +480,8 @@ std::unique_ptr<ExprAST> Parser::parseBinOpRHS(int exprPrec, std::unique_ptr<Exp
     }
 }
 
+// Parses an assignment or an expression. Only a statement and the body of a '=>' function may be an
+// assignment; every other place uses parseExpression().
 std::unique_ptr<ExprAST> Parser::parseAssignment() {
     auto lhs = parseUnaryExpr();
     if (!lhs) return nullptr;
@@ -509,7 +511,14 @@ std::unique_ptr<ExprAST> Parser::parseAssignment() {
 }
 
 std::unique_ptr<ExprAST> Parser::parseExpression() {
-    return parseAssignment();
+    auto lhs = parseUnaryExpr();
+    if (!lhs) return nullptr;
+    auto expr = parseBinOpRHS(0, std::move(lhs));
+    if (expr && currentToken.type == TOK_ASSIGN) {
+        errorHere("assignment is not allowed inside an expression"
+                  "\nhelp: use '==' to compare, or assign in a separate statement");
+    }
+    return expr;
 }
 
 std::unique_ptr<ASTNode> Parser::parseStatement() {
@@ -548,7 +557,7 @@ std::unique_ptr<ASTNode> Parser::parseStatement() {
             return std::make_unique<AssignmentExprAST>(varName, std::move(value), true, AssignmentType::DECLARATION, nameLoc);
         }
         default: {
-            auto expr = parseExpression();
+            auto expr = parseAssignment();
             if (!expr) return nullptr;
             
             // Semicolon is required for expression statements

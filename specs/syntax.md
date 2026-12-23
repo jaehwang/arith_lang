@@ -80,6 +80,9 @@
 <identifier>   ::= [a-zA-Z_][a-zA-Z0-9_]*
 ```
 
+An assignment is a statement or the body of a `=>` function (`fn() mut(n) => n = n + 1`). It is not an
+expression, so `y = (x = 3) * 2;`, `a = b = 3;` and `if (x = 3)` are errors.
+
 ## Language Features
 
 ### Types

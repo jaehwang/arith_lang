@@ -577,3 +577,18 @@ TEST_F(ErrorRecoveryTests, UnsupportedImportsAndExports) {
     expectErrors("x = 1;\nexport x;\n", {"2:8 Expected a variable declaration or '{' after 'export'"});
     expectErrors("import { a b } from \"m\";\nprint 1;\n", {"1:12 Expected ',' or '}' in import list"});
 }
+
+TEST_F(ErrorRecoveryTests, AssignmentInsideExpression) {
+    const std::string message = " assignment is not allowed inside an expression";
+    expectErrors("x = 1;\ny = (x = 3) * 2;\nprint x;\n", {"2:8" + message});
+    expectErrors("if (x = 3) { print x; } else { }\nwhile (1 + x = 3) { print x; }\n", {"1:7" + message, "2:14" + message});
+    expectErrors("a = b = 3;\nmut c = b = 3;\nprint c = 3;\n", {"1:7" + message, "2:11" + message, "3:9" + message});
+    expectErrors("f(1, x = 2);\ng = fn(x) { return x = 1; };\nh = fn() => x = y = 2;\n",
+                 {"1:8" + message, "2:22" + message, "3:19" + message});
+}
+
+TEST_F(ErrorRecoveryTests, AssignmentAsFunctionBodyIsAllowed) {
+    Lexer lexer("mut c = 0; f = fn() mut(c) => c = c + 1; f();", "t.k");
+    Parser parser(lexer);
+    EXPECT_NO_THROW(parser.parseProgram());
+}
