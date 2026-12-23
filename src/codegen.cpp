@@ -677,11 +677,6 @@ llvm::Value* ExportStmtAST::codegen() {
 llvm::Value* ProgramAST::codegen() {
     llvm::Value* lastValue = nullptr;
     
-    for (const auto& exp : exports) {
-        lastValue = exp->codegen();
-        if (!lastValue) return nullptr;
-    }
-    
     for (const auto& stmt : statements) {
         lastValue = stmt->codegen();
         if (!lastValue) return nullptr;

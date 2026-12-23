@@ -239,6 +239,10 @@ enum class ImportType { Named, Namespace, Default };
 struct ImportedSymbol {
     std::string name;
     std::string alias;
+    bool is_mutable = false;    // import { mut x }
+    SourceLocation location{};  // location of the name for diagnostics
+
+    const std::string& localName() const { return alias.empty() ? name : alias; }
 };
 
 class ImportStmtAST : public ASTNode {
@@ -247,6 +251,7 @@ class ImportStmtAST : public ASTNode {
     std::vector<ImportedSymbol> symbols;
     std::string alias;
     SourceLocation location;
+    std::string resolvedPath;  // ProgramAST::getModulePath() of the imported module
 public:
     ImportStmtAST(std::string moduleName, ImportType importType, std::vector<ImportedSymbol> symbols, std::string alias, SourceLocation loc)
         : moduleName(std::move(moduleName)), importType(importType), symbols(std::move(symbols)), alias(std::move(alias)), location(std::move(loc)) {}
@@ -257,6 +262,8 @@ public:
     ImportType getImportType() const { return importType; }
     const std::vector<ImportedSymbol>& getSymbols() const { return symbols; }
     const std::string& getAlias() const { return alias; }
+    const std::string& getResolvedPath() const { return resolvedPath; }
+    void setResolvedPath(std::string path) { resolvedPath = std::move(path); }  // set by ModuleResolver
     const SourceLocation& getLocation() const { return location; }
 };
 
@@ -265,6 +272,9 @@ enum class ExportType { Named, Function, Default, Assignment };
 struct ExportedSymbol {
     std::string name;
     std::string alias;
+    SourceLocation location{};  // location of the name for diagnostics
+
+    const std::string& publicName() const { return alias.empty() ? name : alias; }
 };
 
 class ExportStmtAST : public ASTNode {
@@ -280,28 +290,34 @@ public:
     
     ExportType getExportType() const { return exportType; }
     const std::vector<ExportedSymbol>& getSymbols() const { return symbols; }
+    // Names this statement makes public, for both 'export x = 1;' and 'export { x };'
+    std::vector<ExportedSymbol> getExportedNames() const {
+        if (auto* assign = dynamic_cast<AssignmentExprAST*>(declaration.get())) {
+            return {{assign->getVarName(), "", assign->getNameLocation()}};
+        }
+        return symbols;
+    }
     ASTNode* getDeclaration() const { return declaration.get(); }
     const SourceLocation& getLocation() const { return location; }
 };
 
+// AIDEV-NOTE: ModuleResolver returns one outer ProgramAST whose statements are the modules, each a
+// ProgramAST with a module path and its own scope. Exports stay in statements to keep source order.
 class ProgramAST : public ASTNode {
     std::vector<std::unique_ptr<ImportStmtAST>> imports;
-    std::vector<std::unique_ptr<ExportStmtAST>> exports;
     std::vector<std::unique_ptr<ASTNode>> statements;
+    std::string modulePath;
 public:
     ProgramAST(std::vector<std::unique_ptr<ASTNode>> statements)
         : statements(std::move(statements)) {}
     ProgramAST(std::vector<std::unique_ptr<ImportStmtAST>> imports,
-               std::vector<std::unique_ptr<ExportStmtAST>> exports,
                std::vector<std::unique_ptr<ASTNode>> statements)
-        : imports(std::move(imports)), exports(std::move(exports)), statements(std::move(statements)) {}
+        : imports(std::move(imports)), statements(std::move(statements)) {}
     llvm::Value* codegen() override;
     
     const std::vector<std::unique_ptr<ImportStmtAST>>& getImports() const { return imports; }
-    const std::vector<std::unique_ptr<ExportStmtAST>>& getExports() const { return exports; }
     const std::vector<std::unique_ptr<ASTNode>>& getStatements() const { return statements; }
-
-    std::vector<std::unique_ptr<ImportStmtAST>> releaseImports() { return std::move(imports); }
-    std::vector<std::unique_ptr<ExportStmtAST>> releaseExports() { return std::move(exports); }
-    std::vector<std::unique_ptr<ASTNode>> releaseStatements() { return std::move(statements); }
+    // Identifies the module; empty unless loaded by ModuleResolver
+    const std::string& getModulePath() const { return modulePath; }
+    void setModulePath(std::string path) { modulePath = std::move(path); }
 };

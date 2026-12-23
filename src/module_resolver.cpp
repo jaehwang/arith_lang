@@ -36,16 +36,15 @@ std::string ModuleResolver::resolveModulePath(const std::string& moduleName, con
     return targetPath.string();
 }
 
-void ModuleResolver::loadModule(const std::string& moduleName, const std::string& filepath, const SourceLocation& importLoc) {
-    if (modules.find(filepath) != modules.end()) {
-        // Already loaded or in progress
-        if (visiting.count(filepath)) {
-            throw ParseError("circular dependency detected: " + filepath, importLoc);
-        }
-        return;
+std::string ModuleResolver::loadModule(const std::string& moduleName, const std::string& filepath, const SourceLocation& importLoc) {
+    // One file is one module, however the path to it is written
+    const std::string key = fs::path(filepath).lexically_normal().string();
+    if (visiting.count(key)) {
+        throw ParseError("circular dependency detected: " + key, importLoc);
     }
+    if (loaded.count(key)) return key;
 
-    visiting.insert(filepath);
+    visiting.insert(key);
 
     std::string source;
     try {
@@ -57,59 +56,21 @@ void ModuleResolver::loadModule(const std::string& moduleName, const std::string
     Lexer lexer(source, filepath);
     Parser parser(lexer);
     auto ast = parser.parseProgram();
-
-    auto mod = std::make_unique<ResolvedModule>();
-    mod->name = moduleName;
-    mod->filepath = filepath;
+    ast->setModulePath(key);
 
     for (const auto& imp : ast->getImports()) {
         std::string depPath = resolveModulePath(imp->getModuleName(), filepath);
-        mod->dependencies.push_back(depPath);
-        loadModule(imp->getModuleName(), depPath, imp->getLocation());
+        imp->setResolvedPath(loadModule(imp->getModuleName(), depPath, imp->getLocation()));
     }
 
-    mod->ast = std::move(ast);
-    visiting.erase(filepath);
-    modules[filepath] = std::move(mod);
-    loadOrder.push_back(filepath);
+    visiting.erase(key);
+    loaded.insert(key);
+    modules.push_back(std::move(ast));
+    return key;
 }
 
 std::unique_ptr<ProgramAST> ModuleResolver::resolve(const std::string& entryFile) {
     SourceLocation entryLoc{entryFile, 1, 1};
     loadModule("main", entryFile, entryLoc);
-
-    std::vector<std::unique_ptr<ImportStmtAST>> combinedImports;
-    std::vector<std::unique_ptr<ExportStmtAST>> combinedExports;
-    std::vector<std::unique_ptr<ASTNode>> combinedStatements;
-
-    for (const auto& filepath : loadOrder) {
-        auto& mod = modules[filepath];
-        
-        auto imps = mod->ast->releaseImports();
-        for (auto& imp : imps) {
-            for (const auto& sym : imp->getSymbols()) {
-                if (!sym.alias.empty()) {
-                    auto varExpr = std::make_unique<VariableExprAST>(sym.name, imp->getLocation());
-                    auto assignExpr = std::make_unique<AssignmentExprAST>(
-                        sym.alias, std::move(varExpr),
-                        false, AssignmentType::DECLARATION, imp->getLocation()
-                    );
-                    combinedStatements.push_back(std::move(assignExpr));
-                }
-            }
-            combinedImports.push_back(std::move(imp));
-        }
-        
-        auto exps = mod->ast->releaseExports();
-        for (auto& exp : exps) {
-            combinedExports.push_back(std::move(exp));
-        }
-        
-        auto stmts = mod->ast->releaseStatements();
-        for (auto& stmt : stmts) {
-            combinedStatements.push_back(std::move(stmt));
-        }
-    }
-
-    return std::make_unique<ProgramAST>(std::move(combinedImports), std::move(combinedExports), std::move(combinedStatements));
+    return std::make_unique<ProgramAST>(std::move(modules));
 }

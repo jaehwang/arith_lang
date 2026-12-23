@@ -564,7 +564,6 @@ std::unique_ptr<ASTNode> Parser::parseBlock() {
 
 std::unique_ptr<ProgramAST> Parser::parseProgram() {
     std::vector<std::unique_ptr<ImportStmtAST>> imports;
-    std::vector<std::unique_ptr<ExportStmtAST>> exports;
     std::vector<std::unique_ptr<ASTNode>> statements;
     
     while (currentToken.type != TOK_EOF) {
@@ -574,7 +573,7 @@ std::unique_ptr<ProgramAST> Parser::parseProgram() {
                 if (imp) imports.push_back(std::move(imp));
             } else if (currentToken.type == TOK_EXPORT) {
                 auto exp = parseExportStatement();
-                if (exp) exports.push_back(std::move(exp));
+                if (exp) statements.push_back(std::move(exp));
             } else {
                 auto stmt = parseStatement();
                 if (stmt) {
@@ -590,7 +589,7 @@ std::unique_ptr<ProgramAST> Parser::parseProgram() {
         }
     }
     
-    return std::make_unique<ProgramAST>(std::move(imports), std::move(exports), std::move(statements));
+    return std::make_unique<ProgramAST>(std::move(imports), std::move(statements));
 }
 std::unique_ptr<ImportStmtAST> Parser::parseImportStatement() {
     SourceLocation loc = currentToken.range.start;
@@ -618,8 +617,6 @@ std::unique_ptr<ImportStmtAST> Parser::parseImportStatement() {
             if (currentToken.type != TOK_IDENTIFIER && currentToken.type != TOK_MUT)
                 errorHere("Expected identifier or 'mut' in import list");
                 
-            // If mut, we might want to support it: "import { mut x }" but let's just parse identifier for now.
-            // Oh, specs says: import { mut global_counter }
             bool is_mut = false;
             if (currentToken.type == TOK_MUT) {
                 is_mut = true;
@@ -630,6 +627,7 @@ std::unique_ptr<ImportStmtAST> Parser::parseImportStatement() {
                 errorHere("Expected identifier in import list");
             
             std::string name = currentToken.value;
+            SourceLocation nameLoc = currentToken.range.start;
             std::string symAlias;
             getNextToken(); // consume identifier
             
@@ -641,8 +639,7 @@ std::unique_ptr<ImportStmtAST> Parser::parseImportStatement() {
                 getNextToken(); // consume identifier
             }
             
-            // To simplify, ImportedSymbol doesn't have is_mut flag yet, but let's assume mut goes with name if we change ast.h.
-            symbols.push_back({name, symAlias});
+            symbols.push_back({name, symAlias, is_mut, nameLoc});
             
             if (currentToken.type == TOK_COMMA) {
                 getNextToken(); // consume ','
@@ -701,6 +698,7 @@ std::unique_ptr<ExportStmtAST> Parser::parseExportStatement() {
             if (currentToken.type != TOK_IDENTIFIER)
                 errorHere("Expected identifier in export list");
             std::string name = currentToken.value;
+            SourceLocation nameLoc = currentToken.range.start;
             std::string alias;
             getNextToken();
             if (currentToken.type == TOK_AS) {
@@ -710,7 +708,7 @@ std::unique_ptr<ExportStmtAST> Parser::parseExportStatement() {
                 alias = currentToken.value;
                 getNextToken();
             }
-            symbols.push_back({name, alias});
+            symbols.push_back({name, alias, nameLoc});
             if (currentToken.type == TOK_COMMA) {
                 getNextToken();
             } else if (currentToken.type != TOK_RBRACE) {
