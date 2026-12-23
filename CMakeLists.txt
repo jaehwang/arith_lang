@@ -101,3 +101,8 @@ add_test(NAME FunctionParserTests COMMAND test_function_parser)
 add_executable(test_types tests/test_types.cpp)
 target_link_libraries(test_types arith_core ${llvm_libs} gtest_main)
 add_test(NAME TypeTests COMMAND test_types)
+
+# Module tests
+add_executable(test_modules tests/test_modules.cpp)
+target_link_libraries(test_modules arith_core ${llvm_libs} gtest_main)
+add_test(NAME ModuleTests COMMAND test_modules)
