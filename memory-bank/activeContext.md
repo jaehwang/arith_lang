@@ -12,7 +12,19 @@ The ArithLang compiler has **FULLY ACHIEVED** first-class functions and lexical 
 - **✅ 37/37 Integration Tests**: All tests passing including all 6 function integration tests
 - **✅ 11/11 Unit Test Suites**: All unit tests passing including FunctionParserTests
 
-## Update (2026-12-22): Function Types ✅ **LATEST**
+## Update (2026-12-23): Module Isolation ✅ **LATEST**
+
+- Each module has its own scope. Rules and unsupported parts: `specs/modules.md`, "Implementation Status"
+- `ModuleResolver::resolve` returns one outer `ProgramAST` whose statements are the modules (each a
+  `ProgramAST` with a module path), dependencies first. Exports stay in statements, in source order
+- The type checker (`bindImports`, `collectExports`) reports all import and export errors. Codegen
+  (`CodeGen::exportVariable`, `importVariable`) binds an import to the storage of the exported variable
+- Exported `mut` variables always live on the heap, so a later `mut()` capture cannot move them
+- `import { x }` is read-only; `import { mut x }` allows assignment
+- Tests: 65 integration tests, 13 unit test suites, all passing. Modules used only by tests are in
+  `tests/k/modules/`, which `test_runner.sh` does not run directly
+
+## Update (2026-12-22): Function Types ✅
 
 - Parameters and results can be annotated: `fn(n: int, f: fn(int) -> int) -> int { ... }`.
   Rules: `specs/types.md`. Design and decisions: `plans/function-types.md`

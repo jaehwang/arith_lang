@@ -13,6 +13,38 @@ ArithLang provides a modern module system that enables code organization, reusab
 5. **Static Resolution**: Module dependencies resolved at compile time
 6. **Circular Dependency Detection**: Prevent circular module dependencies
 
+## Implementation Status
+
+This document also describes planned features. The compiler currently supports:
+
+| Feature | Status |
+|---------|--------|
+| `export x = ...;`, `export mut x = ...;` | Supported |
+| `export { a, b as c };`, including imported names (re-export) | Supported |
+| `import { a, b as c, mut d } from "path";` | Supported |
+| `import * as m` and default imports | Parsed, but nothing is bound; `m.x` is not valid syntax yet |
+| `export default ...;` | Parsed, but nothing is exported |
+| `export fn name(...)` | Not supported |
+| Library paths, project root paths, `arithc.toml`, one output file per module | Not supported |
+
+Paths are relative to the importing file, and `.k` may be omitted.
+
+Rules of the current implementation:
+
+- **Scope**: each module has its own scope. It sees its own names and the names it imports. Private names
+  are not visible to other modules, and exported functions can use them.
+- **Order**: a module runs once, when it is first imported, however many modules import it. Statements and
+  exports run in source order; imports are bound before the first statement, wherever they are written.
+- **Shared storage**: an import refers to the exported variable itself, not to a copy. A change to a `mut`
+  export is visible in every module that imports it.
+- **Mutability**: `import { x }` is read-only, even if `x` was declared with `mut`. Use `import { mut x }` to
+  assign to it or to capture it with `mut(x)`. Only variables declared with `mut` can be imported this way.
+- **Closures**: a function that reads an imported variable without `mut(x)` keeps the value it had when the
+  function was created, as with any other captured variable.
+- **Export lists**: `export { x };` exports the value `x` has at the end of the module, so it may come before
+  the declaration of `x`. Only names declared or imported at the top level can be exported.
+- **Paths**: `"math"` and `"sub/../math"` are the same module. Symbolic links are not resolved.
+
 ## Syntax
 
 ### Export Statements
@@ -41,7 +73,7 @@ ArithLang provides a modern module system that enables code organization, reusab
                    | <identifier>
 
 <import_list>    ::= <import_item> ("," <import_item>)*
-<import_item>    ::= <identifier> ("as" <identifier>)?
+<import_item>    ::= "mut"? <identifier> ("as" <identifier>)?
 ```
 
 ## Export System
@@ -472,6 +504,18 @@ public:
 ```
 
 ## Error Handling
+
+The compiler reports these errors as `file:line:column: error: ...` with a source line and a caret:
+
+- `module 'm' not found`
+- `'x' is not exported by module 'm'` (also for private names), with a note that lists the available exports
+- `cannot import 'x' as mutable`
+- `name 'x' imported multiple times`
+- `cannot export 'x': it is not declared in this module`
+- `name 'x' exported multiple times`
+- `circular dependency detected: path`
+
+The longer formats below are the design goal, not the current output.
 
 ### 1. Module Not Found
 
