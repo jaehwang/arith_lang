@@ -40,6 +40,8 @@ private:
 
         // Stack of scopes (innermost at back)
         std::vector<std::map<std::string, Symbol>> scopes;
+    // Exported variables by module path and public name
+    std::map<std::string, std::map<std::string, Symbol>> moduleExports;
     std::string sourceFileName;
 
     // AIDEV-NOTE: Self-referential function support — set to the variable name being assigned
@@ -76,6 +78,11 @@ public:
     // Bind name in the current scope to storage that already exists (a captured heap slot)
     void bindVariable(const std::string& name, llvm::Value* storage, llvm::Type* type, bool is_mutable,
                       const SourceLocation& loc);
+    // AIDEV-NOTE: an import is bound to the storage of the exported variable, so modules share its value.
+    // The type checker validates names and mutability first; unknown names here are internal errors.
+    void exportVariable(const std::string& modulePath, const std::string& name, const std::string& publicName);
+    void importVariable(const std::string& modulePath, const std::string& publicName,
+                        const std::string& localName, bool is_mutable, const SourceLocation& loc);
     // Back-compat setter: sets/overwrites symbol in current scope as immutable
     void setVariable(const std::string& name, llvm::AllocaInst* alloca);
 

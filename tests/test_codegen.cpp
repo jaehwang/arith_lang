@@ -483,6 +483,34 @@ TEST_F(TypedCodeGenTest, IfWithReturningBranchIsValid) {
     finish();
 }
 
+TEST_F(TypedCodeGenTest, ModulesShareOnlyExportedVariables) {
+    // Module "a": export mut v = 1; hidden = 2;
+    std::vector<std::unique_ptr<ASTNode>> a;
+    a.push_back(std::make_unique<ExportStmtAST>(ExportType::Assignment, std::vector<ExportedSymbol>{},
+                                                Assign("v", I(1), true), SourceLocation{}));
+    a.push_back(Assign("hidden", I(2)));
+    ProgramAST moduleA(std::move(a));
+    moduleA.setModulePath("a");
+    ASSERT_NE(moduleA.codegen(), nullptr);
+    EXPECT_EQ(getCodeGen().getVariable("v"), nullptr);
+    EXPECT_EQ(getCodeGen().getVariable("hidden"), nullptr);
+
+    // Module "b": import { mut v as x } from "a"; x = 5;
+    std::vector<std::unique_ptr<ImportStmtAST>> imports;
+    imports.push_back(std::make_unique<ImportStmtAST>(
+        "a", ImportType::Named, std::vector<ImportedSymbol>{{"v", "x", true, SourceLocation{}}}, "", SourceLocation{}));
+    imports.back()->setResolvedPath("a");
+    std::vector<std::unique_ptr<ASTNode>> b;
+    b.push_back(Assign("x", I(5)));
+    ProgramAST moduleB(std::move(imports), std::move(b));
+    moduleB.setModulePath("b");
+    ASSERT_NE(moduleB.codegen(), nullptr);
+
+    std::string ir = finish();
+    EXPECT_NE(ir.find("store i64 1, ptr %v_shared"), std::string::npos);
+    EXPECT_NE(ir.find("store i64 5, ptr %v_shared"), std::string::npos);
+}
+
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

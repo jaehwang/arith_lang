@@ -102,6 +102,26 @@ void CodeGen::bindVariable(const std::string& name, llvm::Value* storage, llvm::
     scopes.back()[name] = Symbol{name, storage, type, is_mutable, true, loc, scope_level};
 }
 
+void CodeGen::exportVariable(const std::string& modulePath, const std::string& name,
+                             const std::string& publicName) {
+    // A mut() capture in an importing module must not replace the storage recorded here,
+    // so mutable variables move to the heap first
+    if (isNearestSymbolMutable(name)) shareVariable(name);
+    auto* sym = lookupNearestSymbol(name);
+    if (!sym) throw std::runtime_error("exported variable '" + name + "' has no storage");
+    moduleExports[modulePath][publicName] = *sym;
+}
+
+void CodeGen::importVariable(const std::string& modulePath, const std::string& publicName,
+                             const std::string& localName, bool is_mutable, const SourceLocation& loc) {
+    const auto& exports = moduleExports[modulePath];
+    auto it = exports.find(publicName);
+    if (it == exports.end()) {
+        throw std::runtime_error("'" + publicName + "' is not exported by module '" + modulePath + "'");
+    }
+    bindVariable(localName, it->second.storage, it->second.type, is_mutable, loc);
+}
+
 void CodeGen::enterScope() {
     scopes.emplace_back();
 }
@@ -675,13 +695,31 @@ llvm::Value* ExportStmtAST::codegen() {
 }
 
 llvm::Value* ProgramAST::codegen() {
+    const bool isModule = !modulePath.empty();
+    if (isModule) codeGenInstance->enterScope();
+    for (const auto& imp : imports) {
+        for (const auto& sym : imp->getSymbols()) {
+            codeGenInstance->importVariable(imp->getResolvedPath(), sym.name, sym.localName(),
+                                            sym.is_mutable, sym.location);
+        }
+    }
+
     llvm::Value* lastValue = nullptr;
-    
     for (const auto& stmt : statements) {
         lastValue = stmt->codegen();
         if (!lastValue) return nullptr;
     }
-    
+
+    if (isModule) {
+        for (const auto& stmt : statements) {
+            auto* exp = dynamic_cast<ExportStmtAST*>(stmt.get());
+            if (!exp) continue;
+            for (const auto& sym : exp->getExportedNames()) {
+                codeGenInstance->exportVariable(modulePath, sym.name, sym.publicName());
+            }
+        }
+        codeGenInstance->exitScope();
+    }
     return lastValue ? lastValue : llvm::ConstantFP::get(codeGenInstance->getContext(), llvm::APFloat(0.0));
 }
 
