@@ -44,8 +44,6 @@ std::string ModuleResolver::loadModule(const std::string& moduleName, const std:
     }
     if (loaded.count(key)) return key;
 
-    visiting.insert(key);
-
     std::string source;
     try {
         source = readFile(filepath);
@@ -55,12 +53,24 @@ std::string ModuleResolver::loadModule(const std::string& moduleName, const std:
 
     Lexer lexer(source, filepath);
     Parser parser(lexer);
-    auto ast = parser.parseProgram();
+    std::unique_ptr<ProgramAST> ast;
+    try {
+        ast = parser.parseProgram();
+    } catch (const ParseError& e) {
+        errors.add(e);
+        loaded.insert(key);  // report the errors of a module only once
+        return key;
+    }
     ast->setModulePath(key);
 
+    visiting.insert(key);
     for (const auto& imp : ast->getImports()) {
         std::string depPath = resolveModulePath(imp->getModuleName(), filepath);
-        imp->setResolvedPath(loadModule(imp->getModuleName(), depPath, imp->getLocation()));
+        try {
+            imp->setResolvedPath(loadModule(imp->getModuleName(), depPath, imp->getLocation()));
+        } catch (const ParseError& e) {
+            errors.add(e);
+        }
     }
 
     visiting.erase(key);
@@ -72,5 +82,6 @@ std::string ModuleResolver::loadModule(const std::string& moduleName, const std:
 std::unique_ptr<ProgramAST> ModuleResolver::resolve(const std::string& entryFile) {
     SourceLocation entryLoc{entryFile, 1, 1};
     loadModule("main", entryFile, entryLoc);
+    errors.throwIfAny();
     return std::make_unique<ProgramAST>(std::move(modules));
 }

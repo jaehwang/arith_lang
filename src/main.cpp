@@ -181,7 +181,7 @@ int main(int argc, char* argv[]) {
         try {
             throw; // rethrow
         } catch (const ParseError& pe) {
-            printParseError(pe, readFile(pe.loc.file));
+            printParseErrors(pe, readFile);
             return 1;
         } catch (const std::exception& ex) {
             std::cerr << "오류: " << ex.what() << std::endl;

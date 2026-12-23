@@ -2,17 +2,9 @@
 #include "lexer.h"
 #include "ast.h"
 #include "function_ast.h"
+#include "parse_error.h"
 #include <memory>
 #include <map>
-#include <stdexcept>
-
-// ParseError exception carrying source location
-class ParseError : public std::runtime_error {
-public:
-    SourceLocation loc;
-    explicit ParseError(const std::string& message, SourceLocation where)
-        : std::runtime_error(message), loc(std::move(where)) {}
-};
 
 class Parser {
 private:
