@@ -60,7 +60,7 @@ Token Lexer::readNumber(const SourceLocation& startLoc) {
     while (std::isdigit(static_cast<unsigned char>(currentChar)) || currentChar == '.') {
         if (currentChar == '.') {
             if (hasDot) {
-                throw std::runtime_error("Invalid number format: multiple decimal points");
+                throw ParseError("Invalid number format: multiple decimal points", startLoc);
             }
             hasDot = true;
         }
@@ -69,7 +69,7 @@ Token Lexer::readNumber(const SourceLocation& startLoc) {
     }
     
     if (numStr.back() == '.') {
-        throw std::runtime_error("Invalid number format: number cannot end with decimal point");
+        throw ParseError("Invalid number format: number cannot end with decimal point", startLoc);
     }
     
     // Exponent: e/E, optional sign, digits. Without digits, 'e' is not part of the number.
@@ -135,8 +135,16 @@ std::string Lexer::readString() {
                 case 'r': str += '\r'; break;
                 case '\\': str += '\\'; break;
                 case '"': str += '"'; break;
-                default:
-                    throw ParseError("Invalid escape sequence in string literal", currentLocation());
+                default: {
+                    ParseError error("Invalid escape sequence in string literal", currentLocation());
+                    // Skip the rest of the string, so that its text is not read as code
+                    while (currentChar != '\0' && currentChar != '\n' && currentChar != '\r' && currentChar != '"') {
+                        if (currentChar == '\\' && pos + 1 < input.length() && input[pos + 1] == '"') advance();
+                        advance();
+                    }
+                    if (currentChar == '"') advance();
+                    throw error;
+                }
             }
         } else {
             str += currentChar;
@@ -225,9 +233,9 @@ Token Lexer::handleOperator(char ch, const SourceLocation& startLoc) {
                 advance();
                 return Token(TOK_NEQ, "!=", 0.0, SourceRange{curStart, currentLocation()});
             }
-            throw std::runtime_error("Unknown character: !");
+            throw ParseError("Unknown character: !", startLoc);
         default:
-            throw std::runtime_error("Unknown character: " + std::string(1, ch));
+            throw ParseError("Unknown character: " + std::string(1, ch), startLoc);
     }
 }
 
@@ -261,13 +269,8 @@ Token Lexer::getNextToken() {
     }
     
     if (currentChar == '"') {
-        try {
-            std::string str = readString();
-            return Token(TOK_STRING, str, 0.0, SourceRange{startLoc, currentLocation()});
-        } catch (const std::runtime_error& e) {
-            // Report lexer string errors at the current position (e.g., end of line for unterminated)
-            throw ParseError(e.what(), currentLocation());
-        }
+        std::string str = readString();
+        return Token(TOK_STRING, str, 0.0, SourceRange{startLoc, currentLocation()});
     }
     
     return handleOperator(currentChar, startLoc);

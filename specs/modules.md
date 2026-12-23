@@ -22,9 +22,7 @@ This document also describes planned features. The compiler currently supports:
 | `export x = ...;`, `export mut x = ...;` | Supported |
 | `export { a, b as c };`, including imported names (re-export) | Supported |
 | `import { a, b as c, mut d } from "path";` | Supported |
-| `import * as m` and default imports | Parsed, but nothing is bound; `m.x` is not valid syntax yet |
-| `export default ...;` | Parsed, but nothing is exported |
-| `export fn name(...)` | Not supported |
+| `import * as m`, default imports, `export default`, `export fn name(...)` | Not supported; reported as an error |
 | Library paths, project root paths, `arithc.toml`, one output file per module | Not supported |
 
 Paths are relative to the importing file, and `.k` may be omitted.
@@ -514,6 +512,7 @@ The compiler reports these errors as `file:line:column: error: ...` with a sourc
 - `cannot export 'x': it is not declared in this module`
 - `name 'x' exported multiple times`
 - `circular dependency detected: path`
+- `namespace imports are not supported yet`, and the same for default imports, default exports and `export fn`
 
 The longer formats below are the design goal, not the current output.
 

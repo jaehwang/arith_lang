@@ -12,7 +12,19 @@ The ArithLang compiler has **FULLY ACHIEVED** first-class functions and lexical 
 - **✅ 37/37 Integration Tests**: All tests passing including all 6 function integration tests
 - **✅ 11/11 Unit Test Suites**: All unit tests passing including FunctionParserTests
 
-## Update (2026-12-23): Module Isolation ✅ **LATEST**
+## Update (2026-12-23): Multiple Error Reporting ✅ **LATEST**
+
+- One run reports all syntax errors, or all type errors if the syntax is correct. Rules:
+  `specs/parse_error_reporting.md`, "Error Recovery"
+- `ErrorList` (`include/parse_error.h`) collects errors and throws them as one `ParseErrors`, a `ParseError`
+  that handlers can still catch as a single error
+- Parser: `parseRecovering` wraps each statement; `synchronize` must always consume a token. Lexer errors
+  arrive as `TOK_ERROR` tokens
+- Type checker: `TypeEnv::guarded` restores scopes after an error; failed declarations are marked as broken
+- `N errors found` as an `EXPECTED` line in a `.k` test catches errors that are only consequences of others
+- Tests: 68 integration tests, 13 unit test suites, all passing. Next: arrays, see `suggest.md`
+
+## Update (2026-12-23): Module Isolation ✅
 
 - Each module has its own scope. Rules and unsupported parts: `specs/modules.md`, "Implementation Status"
 - `ModuleResolver::resolve` returns one outer `ProgramAST` whose statements are the modules (each a

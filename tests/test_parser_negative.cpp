@@ -495,3 +495,85 @@ INSTANTIATE_TEST_SUITE_P(
         NegativeTestCase{"NestedUnmatchedClose", "x = (10 + 5));", ""}
     )
 );
+
+// Error recovery: every mistake is reported once, and causes no further errors
+// ============================================================================
+
+class ErrorRecoveryTests : public ::testing::Test {
+protected:
+    // "line:column message" of each syntax error, first line of the message only
+    std::vector<std::string> errorsOf(const std::string& code) {
+        std::vector<std::string> result;
+        Lexer lexer(code);
+        Parser parser(lexer);
+        try {
+            parser.parseProgram();
+        } catch (const ParseErrors& list) {
+            for (const auto& e : list.all()) {
+                const std::string message = e.what();
+                result.push_back(std::to_string(e.loc.line) + ":" + std::to_string(e.loc.column) + " " +
+                                 message.substr(0, message.find('\n')));
+            }
+        }
+        return result;
+    }
+    void expectErrors(const std::string& code, const std::vector<std::string>& expected) {
+        EXPECT_EQ(errorsOf(code), expected) << code;
+    }
+};
+
+static const char* const kNoExpression = "Unknown token when expecting an expression";
+
+TEST_F(ErrorRecoveryTests, ReportsEachBrokenStatement) {
+    expectErrors("a = ;\nb = 1;\nc = (1 + 2;\nprint b\nd = 3;\n",
+                 {std::string("1:5 ") + kNoExpression, "3:11 Expected ')'", "4:8 Expected ';' after print statement"});
+}
+
+TEST_F(ErrorRecoveryTests, RecoversInsideBlocks) {
+    expectErrors("f = fn(a) {\n  b = ;\n  while (a > 0) { c = 1 +; }\n  return a;\n};\nd = ;\n",
+                 {std::string("2:7 ") + kNoExpression, std::string("3:26 ") + kNoExpression,
+                  std::string("6:5 ") + kNoExpression});
+}
+
+TEST_F(ErrorRecoveryTests, BrokenIfIsOneError) {
+    expectErrors("if (1 > 0) { print 1; }\nprint 2;\n", {"2:1 Expected 'else' after 'if' statement"});
+    expectErrors("if (1 > 0) { print 1; else { print 2; }\nprint 3;\n", {"1:23 Expected '}'"});
+    expectErrors("if (1 > 0) print 1; else print 2;\nprint 3;\n", {"1:12 Expected '{'"});
+    expectErrors("if 1 > 0 { print 1; } else { print 2; }\nprint 3;\n", {"1:4 Expected '(' after 'if'"});
+    expectErrors("if (1 > 0) { } else if (2 > 0) { } else { }\nprint 3;\n", {"1:21 Expected '{'"});
+}
+
+TEST_F(ErrorRecoveryTests, BrokenFunctionIsOneError) {
+    expectErrors("f = fn(a b) { c = a; return c; };\nprint 1;\n", {"1:10 Expected ')' after function parameters"});
+    expectErrors("f = fn(a) return a; };\nprint 1;\n", {"1:11 Expected '=>' or '{' after function parameters"});
+    expectErrors("x = g(fn(a b) { return a; }, 3);\ny = 1;\n", {"1:12 Expected ')' after function parameters"});
+}
+
+TEST_F(ErrorRecoveryTests, MissingBraceAtEndOfFileIsOneError) {
+    expectErrors("while (1) { while (2) { x = 1;\n", {"2:1 Expected '}'"});
+    expectErrors("f = fn(a) { if (a > 0) { x = 1", {"1:31 Expected ';' after expression statement"});
+}
+
+TEST_F(ErrorRecoveryTests, StrayBraceDoesNotStopParsing) {
+    expectErrors("x = 1; }\ny = ;\n", {std::string("1:8 ") + kNoExpression, std::string("2:5 ") + kNoExpression});
+}
+
+TEST_F(ErrorRecoveryTests, LexerErrors) {
+    expectErrors("x = @;\ny = 3 % 2;\nz = 1.2.3;\n",
+                 {"1:5 Unknown character: @", "2:7 Unknown character: %",
+                  "3:5 Invalid number format: multiple decimal points"});
+    expectErrors("print \"hello;\ny = 2;\nz = ;\n",
+                 {"1:14 Unterminated string literal", std::string("3:5 ") + kNoExpression});
+    // The rest of the string is not read as code
+    expectErrors("print \"a\\q; b\";\ny = 2;\n", {"1:10 Invalid escape sequence in string literal"});
+}
+
+TEST_F(ErrorRecoveryTests, UnsupportedImportsAndExports) {
+    expectErrors("import * as m from \"m\";\nprint m.a;\nx = m.b + 1;\n", {"1:8 namespace imports are not supported yet"});
+    expectErrors("import m from \"m\";\nprint 1;\n", {"1:8 default imports are not supported yet"});
+    expectErrors("import m, { a } from \"m\";\nprint 1;\n", {"1:8 default imports are not supported yet"});
+    expectErrors("export default { log: 1 };\nprint 1;\n", {"1:8 default exports are not supported yet"});
+    expectErrors("export fn f(n) { return n; }\nprint 1;\n", {"1:8 'export fn' is not supported yet"});
+    expectErrors("x = 1;\nexport x;\n", {"2:8 Expected a variable declaration or '{' after 'export'"});
+    expectErrors("import { a b } from \"m\";\nprint 1;\n", {"1:12 Expected ',' or '}' in import list"});
+}

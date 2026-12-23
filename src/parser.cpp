@@ -1,6 +1,7 @@
 #include "parser.h"
 #include "function_ast.h"
 #include <stdexcept>
+#include <utility>
 
 Parser::Parser(Lexer& lexer) : lexer(lexer), currentToken(TOK_EOF), previousToken(TOK_EOF) {
     // Comparison operators (lowest precedence)
@@ -18,6 +19,118 @@ Parser::Parser(Lexer& lexer) : lexer(lexer), currentToken(TOK_EOF), previousToke
     binOpPrecedence['/'] = 40;
     
     getNextToken();
+}
+
+void Parser::getNextToken() {
+    previousToken = currentToken;
+    ++tokensRead;
+    try {
+        currentToken = lexer.getNextToken();
+    } catch (const ParseError& e) {
+        // Reported by errorAt() once the parser reaches this token
+        lexerError = e;
+        currentToken = Token(TOK_ERROR, "", 0.0, SourceRange{e.loc, e.loc});
+    }
+}
+
+void Parser::report(const ParseError& e) {
+    // At the end of the file, one missing token makes every enclosing construct incomplete
+    if (currentToken.type == TOK_EOF) {
+        if (reportedAtEof) return;
+        reportedAtEof = true;
+    }
+    // Every 'm.x' would fail again after an unsupported 'import * as m'
+    if (currentToken.type == TOK_ERROR && namespaceAliases.count(previousToken.value) &&
+        std::string(e.what()) == "Unknown character: .") return;
+    if (lastErrorLoc && lastErrorLoc->line == e.loc.line && lastErrorLoc->column == e.loc.column) return;
+    lastErrorLoc = e.loc;
+    errors.add(e);
+}
+
+// Keywords that can only appear at the start of a statement
+bool Parser::isStatementKeyword() const {
+    switch (currentToken.type) {
+        case TOK_PRINT: case TOK_IF: case TOK_WHILE: case TOK_RETURN: case TOK_IMPORT: case TOK_EXPORT:
+            return true;
+        case TOK_MUT:  // also used in parameter lists and capture clauses
+            return currentToken.range.start.line > previousToken.range.end.line;
+        default:
+            return false;
+    }
+}
+
+// Skips the rest of a broken statement: up to and including its ';', or up to a token that must
+// belong to something else (the '}' of the enclosing block, or a new statement).
+// AIDEV-NOTE: always consumes a token if the statement has not consumed any, or parsing would never end
+void Parser::synchronize(size_t statementStart) {
+    int depth = 0;  // braces opened while skipping
+    const bool inNameList = std::exchange(parsingNameList, false);  // its '}' is part of the statement
+    while (currentToken.type != TOK_EOF) {
+        const bool progressed = tokensRead != statementStart;
+        if (progressed && depth == 0 &&
+            ((currentToken.type == TOK_RBRACE && !inNameList) || isStatementKeyword())) return;
+
+        const TokenType skipped = currentToken.type;
+        getNextToken();
+        if (skipped == TOK_ERROR && depth == 0 && currentToken.type == TOK_IDENTIFIER &&
+            currentToken.range.start.line > previousToken.range.end.line) return;  // an unterminated string took the ';'
+        if (skipped == TOK_LBRACE) {
+            ++depth;
+        } else if (skipped == TOK_RBRACE && !(inNameList && depth == 0)) {
+            if (depth == 0) return;  // a stray '}' at the top level
+            // After a skipped body, only these continue the statement
+            if (--depth == 0 && currentToken.type != TOK_SEMICOLON && currentToken.type != TOK_ELSE &&
+                currentToken.type != TOK_COMMA && currentToken.type != TOK_RPAREN && currentToken.type != TOK_FROM &&
+                currentToken.type != TOK_LBRACE) return;
+        } else if (skipped == TOK_SEMICOLON && depth == 0) {
+            return;
+        }
+    }
+}
+
+// After an error, a '}' or 'else' that belongs to nothing is a leftover of the broken statement
+bool Parser::skipLeftover() {
+    if (errors.empty()) return false;
+    if (currentToken.type == TOK_RBRACE) {
+        getNextToken();
+        if (currentToken.type == TOK_SEMICOLON) getNextToken();
+        return true;
+    }
+    if (currentToken.type == TOK_ELSE) {
+        getNextToken();
+        if (currentToken.type == TOK_LBRACE) parseRecovering([this] { parseBlock(); });
+        return true;
+    }
+    return false;
+}
+
+// Runs parse for one statement. Reports its error, if any, and moves on to the next statement.
+template <typename ParseFn>
+void Parser::parseRecovering(ParseFn parse) {
+    const size_t start = tokensRead;
+    try {
+        parse();
+    } catch (const ParseError& e) {
+        report(e);
+        synchronize(start);
+    }
+}
+
+// A missing ';' is reported without skipping when the next statement clearly starts here
+void Parser::expectSemicolon(const std::string& message) {
+    if (currentToken.type == TOK_SEMICOLON) {
+        getNextToken();
+        return;
+    }
+    // Point to where ';' should be: end of the previous token
+    const SourceLocation& loc = previousToken.range.end;
+    const bool onNewLine = currentToken.range.start.line > loc.line;
+    if (isStatementKeyword() || currentToken.type == TOK_RBRACE || currentToken.type == TOK_EOF ||
+        (onNewLine && currentToken.type == TOK_IDENTIFIER)) {
+        report(ParseError(message, loc));
+        return;
+    }
+    errorAt(message, loc);
 }
 
 int Parser::getTokenPrecedence() {
@@ -247,9 +360,12 @@ std::unique_ptr<ExprAST> Parser::parseFunctionLiteral() {
             std::move(resultType)
         );
     } else if (currentToken.type == TOK_LBRACE) {
-        functionDepth++;
+        struct DepthGuard {
+            int& depth;
+            explicit DepthGuard(int& d) : depth(d) { ++depth; }
+            ~DepthGuard() { --depth; }
+        } guard(functionDepth);
         auto body = parseBlock();
-        functionDepth--;
         return std::make_unique<FunctionLiteralAST>(
             std::move(params),
             std::move(captures),
@@ -298,7 +414,8 @@ std::vector<CapturedVariable> Parser::parseCaptureClause() {
 
 std::unique_ptr<ASTNode> Parser::parseReturnStatement() {
     SourceLocation retLoc = currentToken.range.start;
-    if (functionDepth == 0)
+    // After an error, the function around this statement may just have ended too early
+    if (functionDepth == 0 && errors.empty())
         errorHere("'return' outside of function body");
     getNextToken(); // consume 'return'
 
@@ -311,9 +428,7 @@ std::unique_ptr<ASTNode> Parser::parseReturnStatement() {
     auto value = parseExpression();
     if (!value) return nullptr;
 
-    if (currentToken.type != TOK_SEMICOLON)
-        errorAt("Expected ';' after return statement", previousToken.range.end);
-    getNextToken(); // consume ';'
+    expectSemicolon("Expected ';' after return statement");
 
     return std::make_unique<ReturnStmtAST>(std::move(value), retLoc);
 }
@@ -428,10 +543,7 @@ std::unique_ptr<ASTNode> Parser::parseStatement() {
             if (!value) return nullptr;
             
             // Semicolon is required
-            if (currentToken.type != TOK_SEMICOLON) {
-                errorAt("Expected ';' after mutable variable declaration", previousToken.range.end);
-            }
-            getNextToken(); // consume ';'
+            expectSemicolon("Expected ';' after mutable variable declaration");
             
             return std::make_unique<AssignmentExprAST>(varName, std::move(value), true, AssignmentType::DECLARATION, nameLoc);
         }
@@ -440,11 +552,7 @@ std::unique_ptr<ASTNode> Parser::parseStatement() {
             if (!expr) return nullptr;
             
             // Semicolon is required for expression statements
-            if (currentToken.type != TOK_SEMICOLON) {
-                // Point to where ';' should be: end of the previous token
-                errorAt("Expected ';' after expression statement", previousToken.range.end);
-            }
-            getNextToken(); // consume ';'
+            expectSemicolon("Expected ';' after expression statement");
             
             return expr;
         }
@@ -467,11 +575,7 @@ std::unique_ptr<ASTNode> Parser::parsePrintStatement() {
         args.push_back(std::move(arg));
     }
     
-    if (currentToken.type != TOK_SEMICOLON) {
-        // Point to where ';' should be: end of the previous token (end of last expr)
-        errorAt("Expected ';' after print statement", previousToken.range.end);
-    }
-    getNextToken(); // consume ';'
+    expectSemicolon("Expected ';' after print statement");
     
     if (args.empty()) {
         return std::make_unique<PrintStmtAST>(std::move(firstExpr), printLoc);
@@ -497,16 +601,19 @@ std::unique_ptr<ASTNode> Parser::parseIfStatement() {
     }
     getNextToken(); // consume ')'
     
-    auto thenBlock = parseBlock();
+    auto thenBlock = parseBlock(/*beforeElse=*/true);
     if (!thenBlock) return nullptr;
     
     std::unique_ptr<ASTNode> elseBlock = nullptr;
     if (currentToken.type == TOK_ELSE) {
         getNextToken(); // consume 'else'
-    elseBlock = parseBlock();
+        elseBlock = parseBlock();
         if (!elseBlock) return nullptr;
+    } else if (currentToken.type == TOK_ERROR) {
+        errorHere("Expected 'else' after 'if' statement");
     } else {
-    errorHere("Expected 'else' after 'if' statement");
+        // The next statement starts here, so nothing has to be skipped
+        report(ParseError("Expected 'else' after 'if' statement", currentToken.range.start));
     }
     return std::make_unique<IfStmtAST>(std::move(condition), 
                                        std::move(thenBlock), 
@@ -537,7 +644,8 @@ std::unique_ptr<ASTNode> Parser::parseWhileStatement() {
                                           std::move(body), whileLoc);
 }
 
-std::unique_ptr<ASTNode> Parser::parseBlock() {
+// beforeElse: the block is the 'then' branch of an if statement
+std::unique_ptr<ASTNode> Parser::parseBlock(bool beforeElse) {
     if (currentToken.type != TOK_LBRACE) {
         errorHere("Expected '{'");
     }
@@ -546,12 +654,19 @@ std::unique_ptr<ASTNode> Parser::parseBlock() {
     std::vector<std::unique_ptr<ASTNode>> statements;
     
     while (currentToken.type != TOK_RBRACE && currentToken.type != TOK_EOF) {
-        auto stmt = parseStatement();
-        if (stmt) {
-            statements.push_back(std::move(stmt));
-        } else {
-            errorHere("Failed to parse statement in block");
+        if (currentToken.type == TOK_ELSE) {
+            if (beforeElse) {
+                // The '}' before 'else' is missing
+                report(ParseError("Expected '}'", currentToken.range.start));
+                return std::make_unique<BlockAST>(std::move(statements));
+            }
+            if (skipLeftover()) continue;
         }
+        parseRecovering([&] {
+            auto stmt = parseStatement();
+            if (!stmt) errorHere("Failed to parse statement in block");
+            statements.push_back(std::move(stmt));
+        });
     }
     
     if (currentToken.type != TOK_RBRACE) {
@@ -562,35 +677,31 @@ std::unique_ptr<ASTNode> Parser::parseBlock() {
     return std::make_unique<BlockAST>(std::move(statements));
 }
 
+// Throws ParseErrors with every syntax error of the file
 std::unique_ptr<ProgramAST> Parser::parseProgram() {
     std::vector<std::unique_ptr<ImportStmtAST>> imports;
     std::vector<std::unique_ptr<ASTNode>> statements;
     
     while (currentToken.type != TOK_EOF) {
-        try {
+        if (skipLeftover()) continue;
+        parseRecovering([&] {
             if (currentToken.type == TOK_IMPORT) {
                 auto imp = parseImportStatement();
                 if (imp) imports.push_back(std::move(imp));
-            } else if (currentToken.type == TOK_EXPORT) {
-                auto exp = parseExportStatement();
-                if (exp) statements.push_back(std::move(exp));
-            } else {
-                auto stmt = parseStatement();
-                if (stmt) {
-                    statements.push_back(std::move(stmt));
-                } else {
-                    throw std::runtime_error("Failed to parse statement");
-                }
+                return;
             }
-        } catch (const ParseError&) {
-            throw;
-        } catch (const std::runtime_error& e) {
-            throw ParseError(std::string(e.what()), currentToken.range.start);
-        }
+            std::unique_ptr<ASTNode> stmt;
+            if (currentToken.type == TOK_EXPORT) stmt = parseExportStatement();
+            else stmt = parseStatement();
+            if (!stmt) errorHere("Failed to parse statement");
+            statements.push_back(std::move(stmt));
+        });
     }
     
+    errors.throwIfAny();
     return std::make_unique<ProgramAST>(std::move(imports), std::move(statements));
 }
+
 std::unique_ptr<ImportStmtAST> Parser::parseImportStatement() {
     SourceLocation loc = currentToken.range.start;
     getNextToken(); // consume 'import'
@@ -600,6 +711,8 @@ std::unique_ptr<ImportStmtAST> Parser::parseImportStatement() {
     std::string alias;
     
     if (currentToken.type == '*') {
+        report(ParseError("namespace imports are not supported yet\nhelp: import the names you need: "
+                          "'import { name } from \"module\"'", currentToken.range.start));
         importType = ImportType::Namespace;
         getNextToken(); // consume '*'
         if (currentToken.type != TOK_AS)
@@ -608,9 +721,11 @@ std::unique_ptr<ImportStmtAST> Parser::parseImportStatement() {
         if (currentToken.type != TOK_IDENTIFIER)
             errorHere("Expected identifier after 'as'");
         alias = currentToken.value;
+        namespaceAliases.insert(alias);
         getNextToken(); // consume identifier
     } else if (currentToken.type == TOK_LBRACE) {
         importType = ImportType::Named;
+        parsingNameList = true;
         getNextToken(); // consume '{'
         
         while (currentToken.type != TOK_RBRACE && currentToken.type != TOK_EOF) {
@@ -650,22 +765,12 @@ std::unique_ptr<ImportStmtAST> Parser::parseImportStatement() {
         
         if (currentToken.type != TOK_RBRACE)
             errorHere("Expected '}' after import list");
+        parsingNameList = false;
         getNextToken(); // consume '}'
     } else if (currentToken.type == TOK_IDENTIFIER) {
-        // Could be default import or default + named: import default_logger, { PI } from "math"
-        // Let's just implement simple default import for now
-        importType = ImportType::Default;
-        alias = currentToken.value;
-        getNextToken(); // consume identifier
-        
-        if (currentToken.type == TOK_COMMA) {
-            // Mixed import: import default_logger, { PI }
-            getNextToken(); // consume ','
-            if (currentToken.type != TOK_LBRACE)
-                errorHere("Expected '{' after ',' in mixed import");
-            // For now, simplify and just say mixed imports might need more AST support
-            errorHere("Mixed imports are not fully supported yet");
-        }
+        // Default import, alone or before a list: import name, { PI } from "math"
+        errorHere("default imports are not supported yet\nhelp: import names in braces: 'import { " +
+                  currentToken.value + " } from \"module\"'");
     } else {
         errorHere("Expected '*', '{', or identifier after 'import'");
     }
@@ -679,9 +784,7 @@ std::unique_ptr<ImportStmtAST> Parser::parseImportStatement() {
     std::string moduleName = currentToken.value;
     getNextToken(); // consume string
     
-    if (currentToken.type != TOK_SEMICOLON)
-        errorAt("Expected ';' after import statement", previousToken.range.end);
-    getNextToken(); // consume ';'
+    expectSemicolon("Expected ';' after import statement");
     
     return std::make_unique<ImportStmtAST>(moduleName, importType, std::move(symbols), alias, loc);
 }
@@ -692,6 +795,7 @@ std::unique_ptr<ExportStmtAST> Parser::parseExportStatement() {
     
     if (currentToken.type == TOK_LBRACE) {
         // export { a, b as c }
+        parsingNameList = true;
         getNextToken(); // consume '{'
         std::vector<ExportedSymbol> symbols;
         while (currentToken.type != TOK_RBRACE && currentToken.type != TOK_EOF) {
@@ -717,34 +821,26 @@ std::unique_ptr<ExportStmtAST> Parser::parseExportStatement() {
         }
         if (currentToken.type != TOK_RBRACE)
             errorHere("Expected '}'");
+        parsingNameList = false;
         getNextToken();
         
-        if (currentToken.type != TOK_SEMICOLON)
-            errorAt("Expected ';' after export list", previousToken.range.end);
-        getNextToken();
+        expectSemicolon("Expected ';' after export list");
         
         return std::make_unique<ExportStmtAST>(ExportType::Named, std::move(symbols), nullptr, loc);
     } else if (currentToken.type == TOK_DEFAULT) {
-        getNextToken(); // consume 'default'
-        auto expr = parseExpression();
-        if (!expr) return nullptr;
-        if (currentToken.type != TOK_SEMICOLON)
-            errorAt("Expected ';' after default export", previousToken.range.end);
-        getNextToken();
-        return std::make_unique<ExportStmtAST>(ExportType::Default, std::vector<ExportedSymbol>{}, std::move(expr), loc);
+        errorHere("default exports are not supported yet\nhelp: export a name: 'export name = ...;'");
     } else if (currentToken.type == TOK_FN) {
-        // export fn foo() {}
-        // Wait, parseStatement doesn't handle named functions currently?
-        // Ah, `fn` usually returns a FunctionLiteralAST which is an expression.
-        // Wait, what if it's `export fn is_even(n) { ... }` ?
-        // We can parse it by parsing an assignment or we can parse it as an expression.
-        // If we look at specs/modules.md, it says `export fn is_even(n) { ... }`.
-        errorHere("Named function exports are not fully implemented yet");
+        errorHere("'export fn' is not supported yet\nhelp: export a variable: 'export name = fn(...) { ... };'");
     } else {
         // Try parsing assignment: export var = 1;
         // The rest of the line is a statement
+        SourceLocation declLoc = currentToken.range.start;
         auto stmt = parseStatement();
         if (!stmt) return nullptr;
+        if (!dynamic_cast<AssignmentExprAST*>(stmt.get())) {
+            // The statement is complete, so nothing has to be skipped
+            report(ParseError("Expected a variable declaration or '{' after 'export'", declLoc));
+        }
         return std::make_unique<ExportStmtAST>(ExportType::Assignment, std::vector<ExportedSymbol>{}, std::move(stmt), loc);
     }
 }

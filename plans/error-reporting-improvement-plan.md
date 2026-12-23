@@ -1,5 +1,14 @@
 # ArithLang 향상된 오류 진단 시스템 구현 계획
 
+## 진행 상황 (2026-12-23)
+
+이번 범위는 **다중 오류 보고와 오류 복구**(구현 범위 1, 2)이며 구현을 마쳤습니다. 동작은
+[specs/parse_error_reporting.md](../specs/parse_error_reporting.md)의 "Error Recovery"를 기준으로 합니다.
+
+- 아래 설계의 `DiagnosticEngine`, 심각도, 오류 코드는 도입하지 않았습니다. `include/parse_error.h`의
+  `ErrorList`가 오류를 모으고 `ParseErrors`로 한 번에 던집니다.
+- 컬러 출력, 철자 제안, LSP, `--no-color`는 보류했습니다. 아래 내용은 당시 계획이며 현재 코드와 다릅니다.
+
 ## 개요
 
 이 계획은 ArithLang의 오류 진단 시스템을 개선하여 개발자 경험을 크게 향상시키고, IDE 통합 가능성을 열며, 초보자에게도 친화적인 오류 메시지를 제공합니다. 현재 기본적인 `파일:줄:열` 형식의 오류 위치 보고는 완료되어 있으므로, 이를 기반으로 더 발전된 기능들을 추가합니다.

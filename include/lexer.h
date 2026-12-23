@@ -54,7 +54,8 @@ enum TokenType {
     TOK_INT = -22,
     TOK_TRUE = -23,
     TOK_FALSE = -24,
-    TOK_RETURN_TYPE = -25  // '->'
+    TOK_RETURN_TYPE = -25,  // '->'
+    TOK_ERROR = -26  // made by the parser where the lexer throws
 };
 
 struct Token {

@@ -21,9 +21,7 @@ Goals:
 - Minimal changes to public APIs, keep compatibility
 
 Non-goals (out of scope for this change):
-- Full multi-error recovery (stop-at-first-error remains)
 - Elaborate suggestions/fixes beyond current messages
-- Adding locations to type-checking errors (can be a follow-up)
 
 ## Requirements
 
@@ -424,10 +422,35 @@ if (x > 0) { print x }
 - **Escape sequences**: `\"`, `\\`, etc. count as 2 columns each
 - **Unterminated strings**: Lexer should detect and report error with range pointing to opening quote
 
-### Error Recovery (Phase 1)
-- **Stop-at-first-error**: Parser stops on first ParseError (no recovery)
-- **Safe termination**: Ensure no dangling resources or undefined behavior
-- **Future enhancement**: Synchronization points for multi-error reporting
+### Error Recovery
+
+The compiler reports every error it can find in one run. The goal is one report per mistake: an error that is
+only a consequence of an earlier one should not be printed.
+
+**Output**: errors are printed in source order within each file, at most 10. With two or more errors the last
+line is `N errors found`, or `N errors found; showing the first 10`. The output for a single error has no such line.
+
+**Phases**: type checking runs only if no module has a syntax error. The imports of a module with syntax errors
+are not loaded, so errors in those modules appear after it is fixed.
+
+**Parser** (`Parser::parseRecovering`, `synchronize`):
+- An error ends the current statement. Parsing continues after its `;`, or before the `}` of the enclosing block
+  or a keyword that starts a statement (`print`, `if`, `while`, `return`, `import`, `export`, and `mut` on a new line)
+- Braces opened while skipping are skipped as a whole, so a function with a broken header is one error
+- A block recovers its own statements, so an error in a function body does not end the function
+- A missing `;` before a new statement, a missing `else`, and a missing `}` before `else` are reported without
+  skipping anything
+- After an error, a `}` or `else` without a partner and a `return` outside a function are ignored
+- At the end of the file only the first error is reported
+
+**Lexer**: a character or literal the lexer rejects becomes a `TOK_ERROR` token in the parser, and the statement
+that contains it fails with the lexer's message.
+
+**Type checker**: an error ends the current statement. A name whose declaration failed is marked as broken, and
+statements that use it are skipped without an error.
+
+**Known limit**: a missing `{` after `while (...)` or `if (...)` inside a function can end the function too early
+and cause one more error.
 
 ## Backward Compatibility
 
@@ -469,7 +492,7 @@ Consider adding flags for different error formats:
 ### Phase 3: Advanced Features (Future)
 10. **Tab Expansion**: Visual alignment with configurable tab width
 11. **Colored Output**: Syntax highlighting for error context
-12. **Multiple Errors**: Error recovery and batch reporting
+12. **Multiple Errors**: Error recovery and batch reporting (done, see "Error Recovery")
 13. **IDE Integration**: JSON error format for language servers
 
 ### Testing Strategy
@@ -482,8 +505,6 @@ Consider adding flags for different error formats:
 ## Future Work
 
 ### Enhanced Error Reporting
-- **Location-aware type-checking errors**: Attach `SourceLocation` to AST nodes
-- **Multiple-error recovery**: Implement synchronization points and continue parsing
 - **Better error messages**: Context-aware suggestions and fix hints
 - **Error categories**: Distinguish between syntax, semantic, and lexical errors
 
@@ -496,7 +517,6 @@ Consider adding flags for different error formats:
 ### Developer Experience
 - **IDE Integration**: Language Server Protocol support with structured error data
 - **JSON Error Format**: Machine-readable error output for tooling
-- **Error recovery**: Continue parsing after errors to find more issues
 - **Grapheme-aware column calculation**: Proper Unicode handling for international text
 
 ### Performance Optimizations
