@@ -97,7 +97,7 @@ public:
     llvm::Type* getVariableType(const std::string& name) const;
     Type getValueType(const std::string& name) const;
     bool isArrayVariable(const std::string& name) const { return getValueType(name).isArray(); }
-    // Current value of a variable. AIDEV-NOTE: a caller that keeps an array it loads must mark it as shared.
+    // Current value of a variable. AIDEV-NOTE: a caller that keeps an object it loads must retain it.
     llvm::Value* loadVariable(const std::string& name, const SourceLocation& loc);
     // Remember the store that initializes a variable declared in the current scope
     void setInitStore(const std::string& name, llvm::Instruction* store);

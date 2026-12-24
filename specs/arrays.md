@@ -116,14 +116,16 @@ For an import, `mut` only decides whether the importing module may change it.
 
 ### Implementation: copy on write
 
-An array value is a pointer to a header `{data, length, capacity, shared}`. Elements use 8-byte slots.
+An array value is a pointer to a reference-counted object with a block of 8-byte element slots. [memory.md](memory.md)
+describes its layout, who owns a reference and when an array is released.
 
-- Reading an array as a value, from a variable, an element or a capture, sets `shared` and copies nothing.
-- An assignment or element assignment that is the body of a `=>` function also sets `shared` on its result, because
-  the variable and the caller now hold the same array. As a statement it does not.
-- Changing an array whose `shared` is set copies it first and stores the copy in the variable or element.
-  The copy is not shared. If the elements are arrays, each of them becomes shared.
+- Reading an array as a value, from a variable, an element or a capture, adds a reference and copies nothing.
+- Changing an array that has other references copies it first and stores the copy in the variable or element.
+  If the elements are arrays or functions, each of them gets a second reference from the copy.
 - Indexing, `len` and the target of a change do not read the array as a value.
+
+So a change copies only while something else refers to the array: after `total(a)` has returned, `push(a, 1)` changes
+`a` in place.
 
 ## for
 
@@ -148,5 +150,5 @@ In a `.k` test, `// EXPECTED_RUNTIME_ERROR:` lines must all appear on stderr and
 
 ## Limitations
 
-Memory of arrays is not released before the program ends, as for closures. A loop that alternately shares and
-changes an array makes one copy per iteration.
+A loop that alternately adds a reference to an array and changes it, such as `b = a; a[0] = 1;`, makes one copy per
+iteration.

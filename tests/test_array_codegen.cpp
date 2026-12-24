@@ -15,6 +15,7 @@ void initializeCodeGen(const std::string& moduleName, const std::string& sourceF
 CodeGen& getCodeGen();
 
 // AIDEV-NOTE: these tests build the AST by hand, with the types the type checker would set, and run the IR with lli.
+// Use after free and leaks of whole programs are checked by memory_test.sh.
 namespace {
 using Expr = std::unique_ptr<ExprAST>;
 using Node = std::unique_ptr<ASTNode>;
@@ -45,6 +46,7 @@ Expr add(Expr l, Expr r) { return std::make_unique<BinaryExprAST>('+', std::move
 template <typename... Items>
 Expr array(Type element, Items... items) {
     auto a = std::make_unique<ArrayLiteralAST>(list<ExprAST>(std::move(items)...), at(1, 1));
+    a->setType(Type::array(element));
     a->setElementType(std::move(element));
     return a;
 }
@@ -53,6 +55,7 @@ Expr ints(Items... items) { return array(INT, num(items)...); }
 
 std::unique_ptr<IndexExprAST> index(Type element, Expr a, Expr i, SourceLocation loc = at(1, 1)) {
     auto e = std::make_unique<IndexExprAST>(std::move(a), std::move(i), loc);
+    e->setType(element);
     e->setElementType(std::move(element));
     return e;
 }
@@ -66,17 +69,24 @@ Expr assignment(const char* name, Type type, Expr value, bool isMut) {
     return a;
 }
 Expr mut(const char* name, Type type, Expr value) { return assignment(name, type, std::move(value), true); }
+// Declaration of a variable that is captured with mut() or exported
+Expr shared(Expr declaration) {
+    *dynamic_cast<AssignmentExprAST&>(*declaration).inCellFlag() = true;
+    return declaration;
+}
 Expr let(const char* name, Type type, Expr value) { return assignment(name, type, std::move(value), false); }
 
 template <typename... Args>
 Expr call(Type signature, Expr callee, Args... args) {
     auto c = std::make_unique<FunctionCallAST>(std::move(callee), list<ExprAST>(std::move(args)...), at(1, 1));
+    c->setType(*signature.result);
     c->setSignature(std::move(signature));
     return c;
 }
 template <typename... Args>
 Expr builtin(Builtin kind, Type element, SourceLocation loc, Args... args) {
     auto c = std::make_unique<FunctionCallAST>(var("builtin"), list<ExprAST>(std::move(args)...), loc);
+    c->setType(kind == Builtin::Pop ? element : INT);
     c->setBuiltin(kind, std::move(element));
     return c;
 }
@@ -97,6 +107,7 @@ Node block(Items... items) { return std::make_unique<BlockAST>(list<ASTNode>(Nod
 Node ret(Expr v) { return std::make_unique<ReturnStmtAST>(std::move(v), SourceLocation{}); }
 Node print(Expr v) { return std::make_unique<PrintStmtAST>(std::move(v)); }
 Node loop(const char* name, Type element, Expr iterable, Node body) {
+    iterable->setType(Type::array(element));
     auto f = std::make_unique<ForStmtAST>(name, SourceLocation{}, std::move(iterable), std::move(body), SourceLocation{});
     f->setElementType(std::move(element));
     return f;
@@ -114,8 +125,28 @@ std::string readFile(const std::string& path) {
     return buffer.str();
 }
 
+// Makes the program print "<calls of malloc> <calls of free>" at its end
+void printAllocations() {
+    auto& cg = getCodeGen();
+    auto& b = cg.getBuilder();
+    auto count = [&](llvm::Function* fn) {
+        auto* counter = new llvm::GlobalVariable(cg.getModule(), b.getInt64Ty(), false,
+                                                 llvm::GlobalValue::InternalLinkage, b.getInt64(0), "calls");
+        for (auto* user : fn->users()) {
+            llvm::IRBuilder<> before(llvm::cast<llvm::CallInst>(user));
+            before.CreateStore(before.CreateAdd(before.CreateLoad(b.getInt64Ty(), counter), b.getInt64(1)), counter);
+        }
+        return b.CreateLoad(b.getInt64Ty(), counter);
+    };
+    auto* mallocs = count(cg.getModule().getFunction("malloc"));
+    auto* frees = count(cg.getModule().getFunction("free"));
+    b.CreateCall(cg.getPrintfDeclaration(), {b.CreateGlobalString("%lld %lld\n"), mallocs, frees});
+}
+
 class ArrayCodeGenTest : public ::testing::Test {
 protected:
+    bool countAllocations = false;
+
     template <typename... Items>
     Result run(Items... items) {
         initializeCodeGen("test_arrays");
@@ -124,6 +155,7 @@ protected:
                                               llvm::Function::ExternalLinkage, "main", cg.getModule());
         cg.getBuilder().SetInsertPoint(llvm::BasicBlock::Create(cg.getContext(), "entry", mainFn));
         ProgramAST(list<ASTNode>(Node(std::move(items))...)).codegen();
+        if (countAllocations) printAllocations();
         cg.getBuilder().CreateRet(cg.getBuilder().getInt32(0));
 
         std::string ir;
@@ -292,7 +324,7 @@ TEST_F(ArrayCodeGenTest, MutableCaptureSharesTheVariable) {
     const Type get = Type::function({}, INTS);
     const Type grow = Type::function({}, INT);
     expectOutput("2\n2\n1\n4\n",
-                 mut("a", INTS, ints(1)),
+                 shared(mut("a", INTS, ints(1))),
                  let("grow", grow, fn({}, {"a"}, INT, push(INT, var("a"), num(4)))),
                  let("get", get, fn({}, {"a"}, INTS, block(ret(var("a"))))),
                  print(call(grow, var("grow"))),
@@ -306,12 +338,12 @@ TEST_F(ArrayCodeGenTest, MutableCaptureSharesTheVariable) {
 TEST_F(ArrayCodeGenTest, AssignmentAsFunctionResultIsShared) {
     const Type signature = Type::function({}, INTS);
     expectOutput("1\n3\n",
-                 mut("a", INTS, ints(0)),
+                 shared(mut("a", INTS, ints(0))),
                  let("reset", signature, fn({}, {"a"}, INTS, let("a", INTS, ints(1, 2)))),
                  let("b", INTS, call(signature, var("reset"))),
                  setIndex(index(INT, var("a"), num(0)), num(9)),
                  print(index(INT, var("b"), num(0))),
-                 mut("g", GRID, array(INTS, ints(0))),
+                 shared(mut("g", GRID, array(INTS, ints(0)))),
                  let("put", signature, fn({}, {"g"}, INTS, setIndex(index(INTS, var("g"), num(0)), ints(3)))),
                  let("c", INTS, call(signature, var("put"))),
                  setIndex(index(INT, index(INTS, var("g"), num(0)), num(0)), num(9)),
@@ -324,7 +356,7 @@ TEST_F(ArrayCodeGenTest, IndexAndValueRunBeforeTheArrayIsRead) {
         return fn({}, {"a"}, INT, block(push(INT, var("a"), num(2)), ret(num(1))));
     };
     expectOutput("5\n2\n1\n4\n",
-                 mut("a", INTS, ints(1)),
+                 shared(mut("a", INTS, ints(1))),
                  let("grow", grow, growFn()),
                  // a[grow()] = 5
                  setIndex(index(INT, var("a"), call(grow, var("grow"))), num(5)),
@@ -394,7 +426,7 @@ TEST_F(ArrayCodeGenTest, PopFromEmptyArray) {
 TEST_F(ArrayCodeGenTest, ImportedArrayIsTheSameVariable) {
     auto exporter = std::make_unique<ProgramAST>(list<ASTNode>(
         Node(std::make_unique<ExportStmtAST>(ExportType::Assignment, std::vector<ExportedSymbol>{},
-                                             mut("a", INTS, ints(1)), SourceLocation{}))));
+                                             shared(mut("a", INTS, ints(1))), SourceLocation{}))));
     exporter->setModulePath("m.k");
     auto import = [](bool isMut) {
         auto imp = std::make_unique<ImportStmtAST>("m", ImportType::Named,
@@ -408,4 +440,50 @@ TEST_F(ArrayCodeGenTest, ImportedArrayIsTheSameVariable) {
     auto reader = std::make_unique<ProgramAST>(import(false), list<ASTNode>(print(len(INT, var("a")))));
     reader->setModulePath("reader.k");
     expectOutput("1\n2\n", std::move(exporter), std::move(changer), std::move(reader));
+}
+
+// The header and the elements of an array are one block each
+
+TEST_F(ArrayCodeGenTest, ReleasesTemporaryArrays) {
+    countAllocations = true;
+    expectOutput("2\n4\n2\n14 14\n",
+                 ints(1, 2),
+                 print(len(INT, ints(1, 2))),
+                 print(index(INT, index(INTS, array(INTS, ints(3), ints(4)), num(1)), num(0))),
+                 // The element outlives the array that held it
+                 print(index(INT, index(INTS, array(INTS, ints(2)), num(0)), num(0))));
+}
+
+TEST_F(ArrayCodeGenTest, ReleasesReplacedAndPoppedElements) {
+    countAllocations = true;
+    expectOutput("8 8\n",
+                 mut("g", GRID, array(INTS, ints(1), ints(2))),
+                 setIndex(index(INTS, var("g"), num(0)), ints(3)),
+                 setIndex(index(INTS, var("g"), num(0)), index(INTS, var("g"), num(1))),
+                 pop(INTS, var("g")));
+}
+
+TEST_F(ArrayCodeGenTest, CopiesOnlyWhileAnotherReferenceExists) {
+    countAllocations = true;
+    // The references of the loop and of the block have ended
+    expectOutput("2 2\n",
+                 mut("a", INTS, ints(1)),
+                 loop("x", INT, var("a"), block(let("b", INTS, var("a")))),
+                 push(INT, var("a"), num(2)));
+    // b still refers to the array, so the first change copies it and the second does not
+    expectOutput("4 4\n",
+                 mut("a", INTS, ints(1)),
+                 let("b", INTS, var("a")),
+                 push(INT, var("a"), num(2)),
+                 push(INT, var("a"), num(3)));
+}
+
+TEST_F(ArrayCodeGenTest, CopyReleasesItsElements) {
+    countAllocations = true;
+    // Copies the outer array and then the first inner one
+    expectOutput("1\n10 10\n",
+                 mut("g", GRID, array(INTS, ints(1), ints(2))),
+                 let("h", GRID, var("g")),
+                 setIndex(index(INT, index(INTS, var("g"), num(0)), num(0)), num(5)),
+                 print(index(INT, index(INTS, var("h"), num(0)), num(0))));
 }

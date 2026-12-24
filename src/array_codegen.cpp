@@ -30,7 +30,7 @@ public:
         for (auto& step : steps) step.index = step.expr->getIndex()->codegen();
     }
 
-    // The value of the whole expression. An array is not marked as shared.
+    // The value of the whole expression, which still belongs to its variable or array
     llvm::Value* read() const {
         auto& cg = getCodeGen();
         llvm::Value* value = variable ? cg.loadVariable(variable->getName(), variable->getNameLocation()) : baseValue;
@@ -41,13 +41,18 @@ public:
         return value;
     }
 
+    // Must follow read(), once the value has been retained or is no longer needed
+    void releaseTemporary() const {
+        if (!variable && returnsOwned(*base)) memory_runtime::release(getCodeGen().getBuilder(), baseValue);
+    }
+
     // Slot of the last index, ready to be stored to. Every array on the way becomes unshared.
     llvm::Value* uniqueSlot() const {
         if (!variable) throw std::runtime_error("the target of an array change must be a variable");
         llvm::Value* slot = getCodeGen().getVariable(variable->getName());
         if (!slot) throw std::runtime_error("changed array '" + variable->getName() + "' has no storage");
         for (const auto& step : steps) {
-            auto* array = array_runtime::makeUnique(slot, step.expr->getElementType().isArray());
+            auto* array = array_runtime::makeUnique(slot, step.expr->getElementType().isManaged());
             slot = array_runtime::checkedSlot(array, step.index, step.expr->getIndexLocation());
         }
         return slot;
@@ -71,7 +76,7 @@ llvm::Value* ArrayLiteralAST::codegen() {
     std::vector<llvm::Value*> values;
     for (const auto& element : elements) values.push_back(cg.promoteTo(element->codegen(), type));
 
-    auto* array = array_runtime::create(values.size());
+    auto* array = array_runtime::create(values.size(), element_type.isManaged());
     for (size_t i = 0; i < values.size(); ++i) {
         cg.getBuilder().CreateStore(values[i], array_runtime::uncheckedSlot(array, cg.getBuilder().getInt64(i)));
     }
@@ -79,17 +84,24 @@ llvm::Value* ArrayLiteralAST::codegen() {
 }
 
 llvm::Value* IndexExprAST::codegen() {
-    auto* value = Path(this).read();
-    if (element_type.isArray()) array_runtime::markShared(value);
+    const Path path(this);
+    auto* value = path.read();
     if (element_type.isManaged()) memory_runtime::retain(getCodeGen().getBuilder(), value);
+    path.releaseTemporary();
     return value;
 }
 
 llvm::Value* IndexAssignExprAST::codegen() {
     auto& cg = getCodeGen();
     Path path(target.get());
-    auto* newValue = cg.promoteTo(value->codegen(), cg.toLLVMType(target->getElementType()));
-    cg.getBuilder().CreateStore(newValue, path.uniqueSlot());
+    auto& builder = cg.getBuilder();
+    auto* type = cg.toLLVMType(target->getElementType());
+    auto* newValue = cg.promoteTo(value->codegen(), type);
+    auto* slot = path.uniqueSlot();
+    const bool isManaged = target->getElementType().isManaged();
+    auto* old = isManaged ? builder.CreateLoad(type, slot, "old") : nullptr;
+    builder.CreateStore(newValue, slot);
+    if (old) memory_runtime::release(builder, old);
     return newValue;
 }
 
@@ -97,21 +109,24 @@ llvm::Value* IndexAssignExprAST::codegen() {
 llvm::Value* codegenArrayBuiltin(const FunctionCallAST& call) {
     auto& cg = getCodeGen();
     auto* type = cg.toLLVMType(call.getElementType());
-    const bool elementsAreArrays = call.getElementType().isArray();
+    const bool elementsManaged = call.getElementType().isManaged();
     Path path(call.getArgs().at(0).get());
 
     switch (call.getBuiltin()) {
-        case Builtin::Len:
-            return array_runtime::length(path.read());
+        case Builtin::Len: {
+            auto* length = array_runtime::length(path.read());
+            path.releaseTemporary();
+            return length;
+        }
         case Builtin::Push: {
             auto* value = cg.promoteTo(call.getArgs().at(1)->codegen(), type);
-            auto* array = array_runtime::makeUnique(path.uniqueSlot(), elementsAreArrays);
+            auto* array = array_runtime::makeUnique(path.uniqueSlot(), elementsManaged);
             cg.getBuilder().CreateStore(value, array_runtime::append(array));
             return array_runtime::length(array);
         }
         case Builtin::Pop: {
-            // The element moves out of the array, so an inner array gets no second holder
-            auto* array = array_runtime::makeUnique(path.uniqueSlot(), elementsAreArrays);
+            // The element moves out of the array, so its reference goes to the caller
+            auto* array = array_runtime::makeUnique(path.uniqueSlot(), elementsManaged);
             return cg.getBuilder().CreateLoad(type, array_runtime::removeLast(array, call.getCallLocation()), "last");
         }
         case Builtin::None: break;
@@ -123,7 +138,7 @@ llvm::Value* ForStmtAST::codegen() {
     auto& cg = getCodeGen();
     auto& builder = cg.getBuilder();
 
-    // AIDEV-NOTE: a variable or element is marked as shared here, so changes in the body go to a copy
+    // AIDEV-NOTE: the loop holds a reference, so changes of the variable in the body go to a copy
     auto* array = iterable->codegen();
     cg.enterScope();  // owns the array, so that a return in the body releases it too
     if (returnsOwned(*iterable)) cg.own(array);
@@ -144,7 +159,6 @@ llvm::Value* ForStmtAST::codegen() {
     builder.SetInsertPoint(bodyBB);
     auto* type = cg.toLLVMType(element_type);
     auto* element = builder.CreateLoad(type, array_runtime::uncheckedSlot(array, index), var_name);
-    if (element_type.isArray()) array_runtime::markShared(element);
     if (element_type.isManaged()) memory_runtime::retain(builder, element);
     cg.enterScope();
     auto* variable = cg.declareVariable(var_name, /*is_mutable=*/false, var_location, type, element_type);

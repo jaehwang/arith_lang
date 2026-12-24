@@ -1,6 +1,5 @@
 #include "codegen.h"
 #include "array_ast.h"
-#include "array_runtime.h"
 #include "ast.h"
 #include "function_ast.h"
 #include "lexer.h"
@@ -363,7 +362,6 @@ llvm::Value* TypeCastExprAST::codegen() {
 llvm::Value* VariableExprAST::codegen() {
     llvm::Value* value = codeGenInstance->loadVariable(name, name_location);
     const Type type = codeGenInstance->getValueType(name);
-    if (type.isArray()) array_runtime::markShared(value);
     if (type.isManaged()) memory_runtime::retain(codeGenInstance->getBuilder(), value);
     return value;
 }
@@ -488,7 +486,8 @@ llvm::Value* AssignmentExprAST::codegen() {
     if (valueType.isManaged() && !isNew) old = builder.CreateLoad(val->getType(), target, "old");
     auto* store = builder.CreateStore(val, target);
     if (old) memory_runtime::release(builder, old);
-    if (valueType.isManaged() && isNew) codeGenInstance->ownVariable(target);
+    // AIDEV-TODO: the scope should own the cell of a shared variable. Until cells are objects, its value leaks.
+    if (valueType.isManaged() && isNew && !in_cell) codeGenInstance->ownVariable(target);
     if (isMutDecl) codeGenInstance->setInitStore(varName, store);
     return val;
 }

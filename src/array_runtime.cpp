@@ -1,5 +1,6 @@
 #include "array_runtime.h"
 #include "codegen.h"
+#include "memory_runtime.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
@@ -11,35 +12,27 @@ CodeGen& getCodeGen();
 
 namespace {
 constexpr uint64_t kSlotSize = 8;
-constexpr uint64_t kHeaderSize = 32;
 constexpr uint64_t kMinCapacity = 4;
 
-enum HeaderField { Data, Length, Capacity, Shared };
+// Payload of an array object, 8 bytes each
+enum Field { Data, Length, Capacity };
+constexpr uint64_t kPayloadSize = 24;
 
 llvm::LLVMContext& context() { return getCodeGen().getContext(); }
 llvm::Type* ptrType() { return llvm::PointerType::getUnqual(context()); }
 llvm::Type* i64Type() { return llvm::Type::getInt64Ty(context()); }
 llvm::Type* i32Type() { return llvm::Type::getInt32Ty(context()); }
-llvm::Type* i1Type() { return llvm::Type::getInt1Ty(context()); }
 llvm::Type* voidType() { return llvm::Type::getVoidTy(context()); }
 llvm::Constant* i64(uint64_t v) { return llvm::ConstantInt::get(i64Type(), v); }
 
-llvm::Type* fieldType(HeaderField field) {
-    switch (field) {
-        case Data: return ptrType();
-        case Shared: return i1Type();
-        default: return i64Type();
-    }
+llvm::Type* fieldType(Field field) { return field == Data ? ptrType() : i64Type(); }
+llvm::Value* fieldPtr(llvm::IRBuilder<>& b, llvm::Value* array, Field field) {
+    return memory_runtime::payload(b, array, field);
 }
-
-// Every header field has its own 8 bytes
-llvm::Value* fieldPtr(llvm::IRBuilder<>& b, llvm::Value* array, HeaderField field) {
-    return b.CreateConstGEP1_64(i64Type(), array, field);
-}
-llvm::Value* loadField(llvm::IRBuilder<>& b, llvm::Value* array, HeaderField field, const char* name) {
+llvm::Value* loadField(llvm::IRBuilder<>& b, llvm::Value* array, Field field, const char* name) {
     return b.CreateLoad(fieldType(field), fieldPtr(b, array, field), name);
 }
-void storeField(llvm::IRBuilder<>& b, llvm::Value* array, HeaderField field, llvm::Value* v) {
+void storeField(llvm::IRBuilder<>& b, llvm::Value* array, Field field, llvm::Value* v) {
     b.CreateStore(v, fieldPtr(b, array, field));
 }
 llvm::Value* slotAt(llvm::IRBuilder<>& b, llvm::Value* data, llvm::Value* index) {
@@ -84,17 +77,53 @@ llvm::Value* locationString(const SourceLocation& loc) {
         loc.file + ":" + std::to_string(loc.line) + ":" + std::to_string(loc.column), "loc");
 }
 
-// ptr __array_new(i64 length)
-llvm::Function* newHelper() {
-    return helper("__array_new", ptrType(), {i64Type()}, [](llvm::Function* fn, llvm::IRBuilder<>& b) {
+// Calls emit(i) in a loop for every i below count. The builder continues after the loop.
+template <typename Emit>
+void forEachIndex(llvm::Function* fn, llvm::IRBuilder<>& b, llvm::Value* count, Emit emit) {
+    auto* before = b.GetInsertBlock();
+    auto* cond = block(fn, "cond");
+    auto* body = block(fn, "body");
+    auto* after = block(fn, "after");
+    b.CreateBr(cond);
+    b.SetInsertPoint(cond);
+    auto* i = b.CreatePHI(i64Type(), 2, "i");
+    i->addIncoming(i64(0), before);
+    b.CreateCondBr(b.CreateICmpULT(i, count), body, after);
+    b.SetInsertPoint(body);
+    emit(i);
+    i->addIncoming(b.CreateAdd(i, i64(1)), body);
+    b.CreateBr(cond);
+    b.SetInsertPoint(after);
+}
+
+// AIDEV-NOTE: arrays of managed elements have their own versions of the helpers below that copy or release elements.
+
+// void __array_drop[_managed](ptr array)
+llvm::Function* dropHelper(bool elementsManaged) {
+    return helper(elementsManaged ? "__array_drop_managed" : "__array_drop", voidType(), {ptrType()},
+                  [&](llvm::Function* fn, llvm::IRBuilder<>& b) {
+        auto* array = fn->getArg(0);
+        auto* data = loadField(b, array, Data, "data");
+        if (elementsManaged) {
+            forEachIndex(fn, b, loadField(b, array, Length, "length"), [&](llvm::Value* i) {
+                memory_runtime::release(b, b.CreateLoad(ptrType(), slotAt(b, data, i), "element"));
+            });
+        }
+        memory_runtime::free(b, data);
+        b.CreateRetVoid();
+    });
+}
+
+// ptr __array_new[_managed](i64 length)
+llvm::Function* newHelper(bool elementsManaged) {
+    return helper(elementsManaged ? "__array_new_managed" : "__array_new", ptrType(), {i64Type()},
+                  [&](llvm::Function* fn, llvm::IRBuilder<>& b) {
         auto* length = fn->getArg(0);
-        auto* mallocFn = getCodeGen().getMallocDeclaration();
-        auto* array = b.CreateCall(mallocFn, {i64(kHeaderSize)}, "array");
-        auto* data = b.CreateCall(mallocFn, {b.CreateMul(length, i64(kSlotSize))}, "data");
+        auto* array = memory_runtime::allocate(b, kPayloadSize, dropHelper(elementsManaged), "array");
+        auto* data = b.CreateCall(getCodeGen().getMallocDeclaration(), {b.CreateMul(length, i64(kSlotSize))}, "data");
         storeField(b, array, Data, data);
         storeField(b, array, Length, length);
         storeField(b, array, Capacity, length);
-        storeField(b, array, Shared, b.getFalse());
         b.CreateRet(array);
     });
 }
@@ -120,46 +149,34 @@ llvm::Function* slotHelper() {
     });
 }
 
-// ptr __array_unique(ptr slot, i1 elements_are_arrays)
-llvm::Function* uniqueHelper() {
-    return helper("__array_unique", ptrType(), {ptrType(), i1Type()}, [](llvm::Function* fn, llvm::IRBuilder<>& b) {
+// ptr __array_unique[_managed](ptr slot)
+llvm::Function* uniqueHelper(bool elementsManaged) {
+    return helper(elementsManaged ? "__array_unique_managed" : "__array_unique", ptrType(), {ptrType()},
+                  [&](llvm::Function* fn, llvm::IRBuilder<>& b) {
         auto* slot = fn->getArg(0);
-        auto* entry = &fn->getEntryBlock();
-        auto* done = block(fn, "done");
         auto* copy = block(fn, "copy");
-        auto* markCond = block(fn, "mark_cond");
-        auto* mark = block(fn, "mark");
-        auto* store = block(fn, "store");
+        auto* done = block(fn, "done");
         auto* array = b.CreateLoad(ptrType(), slot, "array");
-        b.CreateCondBr(loadField(b, array, Shared, "shared"), copy, done);
+        b.CreateCondBr(memory_runtime::isShared(b, array), copy, done);
+
+        b.SetInsertPoint(done);
+        b.CreateRet(array);
 
         b.SetInsertPoint(copy);
         auto* length = loadField(b, array, Length, "length");
-        auto* data = loadField(b, array, Data, "data");
-        auto* newArray = b.CreateCall(newHelper(), {length}, "new_array");
-        b.CreateMemCpy(loadField(b, newArray, Data, "new_data"), llvm::MaybeAlign(8), data, llvm::MaybeAlign(8),
+        auto* newArray = b.CreateCall(newHelper(elementsManaged), {length}, "new_array");
+        auto* newData = loadField(b, newArray, Data, "new_data");
+        b.CreateMemCpy(newData, llvm::MaybeAlign(8), loadField(b, array, Data, "data"), llvm::MaybeAlign(8),
                        b.CreateMul(length, i64(kSlotSize)));
-        b.CreateCondBr(fn->getArg(1), markCond, store);
-
-        // Both arrays now hold the same inner arrays
-        b.SetInsertPoint(markCond);
-        auto* i = b.CreatePHI(i64Type(), 2, "i");
-        i->addIncoming(i64(0), copy);
-        b.CreateCondBr(b.CreateICmpULT(i, length), mark, store);
-        b.SetInsertPoint(mark);
-        storeField(b, b.CreateLoad(ptrType(), slotAt(b, data, i), "inner"), Shared, b.getTrue());
-        i->addIncoming(b.CreateAdd(i, i64(1)), mark);
-        b.CreateBr(markCond);
-
-        b.SetInsertPoint(store);
+        if (elementsManaged) {
+            // Both arrays now hold the same elements
+            forEachIndex(fn, b, length, [&](llvm::Value* i) {
+                memory_runtime::retain(b, b.CreateLoad(ptrType(), slotAt(b, newData, i), "element"));
+            });
+        }
         b.CreateStore(newArray, slot);
-        b.CreateBr(done);
-
-        b.SetInsertPoint(done);
-        auto* result = b.CreatePHI(ptrType(), 2, "result");
-        result->addIncoming(array, entry);
-        result->addIncoming(newArray, store);
-        b.CreateRet(result);
+        memory_runtime::release(b, array);
+        b.CreateRet(newArray);
     });
 }
 
@@ -211,8 +228,8 @@ llvm::Function* removeLastHelper() {
 } // namespace
 
 namespace array_runtime {
-llvm::Value* create(uint64_t length) {
-    return getCodeGen().getBuilder().CreateCall(newHelper(), {i64(length)}, "array");
+llvm::Value* create(uint64_t length, bool elementsManaged) {
+    return getCodeGen().getBuilder().CreateCall(newHelper(elementsManaged), {i64(length)}, "array");
 }
 
 llvm::Value* length(llvm::Value* array) {
@@ -228,14 +245,8 @@ llvm::Value* checkedSlot(llvm::Value* array, llvm::Value* index, const SourceLoc
     return getCodeGen().getBuilder().CreateCall(slotHelper(), {array, index, locationString(loc)}, "slot");
 }
 
-void markShared(llvm::Value* array) {
-    auto& b = getCodeGen().getBuilder();
-    storeField(b, array, Shared, b.getTrue());
-}
-
-llvm::Value* makeUnique(llvm::Value* slot, bool elementsAreArrays) {
-    auto& b = getCodeGen().getBuilder();
-    return b.CreateCall(uniqueHelper(), {slot, b.getInt1(elementsAreArrays)}, "array");
+llvm::Value* makeUnique(llvm::Value* slot, bool elementsManaged) {
+    return getCodeGen().getBuilder().CreateCall(uniqueHelper(elementsManaged), {slot}, "array");
 }
 
 llvm::Value* append(llvm::Value* array) {
