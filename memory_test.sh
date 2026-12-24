@@ -42,8 +42,14 @@ run_test() {
     local expects_error='' expects_leak='' leaks=1
     echo -n "Checking $(basename "$k_file" .k)... "
 
-    if ! ./build/arithc -o "$base.ll" "$k_file" > /dev/null 2>&1; then
-        finish "$base" SKIP "does not compile"
+    # 실행 오류로 끝나는 프로그램은 메모리를 해제하지 않는다
+    grep -q "^// EXPECTED_RUNTIME_ERROR:" "$k_file" && expects_error=1 && leaks=0
+    grep -q "^// EXPECTED_LEAK" "$k_file" && expects_leak=1
+
+    if ! ./build/arithc -o "$base.ll" "$k_file" > "$base.log" 2>&1; then
+        # 실행 결과를 기대하는 테스트는 컴파일되어야 한다
+        if [ -n "$expects_error" ] || [ -n "$expects_leak" ]; then finish "$base" FAIL "does not compile"
+        else finish "$base" SKIP "does not compile"; fi
         return
     fi
     if ! build_native "$base.ll" "$base" > "$base.log" 2>&1; then
@@ -51,9 +57,6 @@ run_test() {
         return
     fi
 
-    # 실행 오류로 끝나는 프로그램은 메모리를 해제하지 않는다
-    grep -q "^// EXPECTED_RUNTIME_ERROR:" "$k_file" && expects_error=1 && leaks=0
-    grep -q "^// EXPECTED_LEAK" "$k_file" && expects_leak=1
     if [ -n "$expects_error" ] && [ -n "$expects_leak" ]; then
         finish "$base" FAIL "EXPECTED_LEAK cannot be checked in a test that ends with a runtime error"
         return

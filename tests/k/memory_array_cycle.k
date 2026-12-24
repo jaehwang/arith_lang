@@ -2,4 +2,5 @@
 // EXPECTED_LEAK
 mut fs = [fn() -> int { return 0; }];
 push(fs, fn() mut(fs) -> int { return len(fs); });
-print fs[1]();                // EXPECTED: 2
+print fs[1]();
+// EXPECTED: 2
