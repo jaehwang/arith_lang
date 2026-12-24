@@ -12,17 +12,26 @@ The ArithLang compiler has **FULLY ACHIEVED** first-class functions and lexical 
 - **✅ 37/37 Integration Tests**: All tests passing including all 6 function integration tests
 - **✅ 11/11 Unit Test Suites**: All unit tests passing including FunctionParserTests
 
-## Update (2026-12-24): Arrays ✅ **LATEST**
+## Update (2026-12-24): Memory Release ✅ **LATEST**
+
+- Arrays, closures and shared variables (cells) are reference counted. Rules, especially who owns a reference: `specs/memory.md`
+- `src/memory_runtime.cpp` emits `__retain` and `__release`; `CodeGen` scopes own references (`own`, `ownVariable`)
+- Before releasing the result of an expression, ask `returnsOwned()`: assignments return a borrowed value
+- The type checker marks `mut` variables that need a cell (`isInCell()`) before code is generated
+- A mistake here can still pass `test_runner.sh`: always run `./memory_test.sh` too
+- Cycles through `mut()` captures are never released, by decision
+- Tests: 94 integration tests, 16 unit test suites, 66 memory tests, all passing
+
+## Update (2026-12-24): Arrays ✅
 
 - `[T]` arrays with literals, indexing, `len`/`push`/`pop`, `for (x in a)` and `mut a: [int] = [];`.
   Rules: `specs/arrays.md`
 - Arrays behave like values (copy on write). `src/array_runtime.cpp` emits the IR helpers; `src/array_codegen.cpp`
   generates code for the nodes in `include/array_ast.h`
-- Strings, functions and arrays are all `ptr`: codegen knows arrays from `Symbol::is_array` and the types that the type
+- Strings, functions and arrays are all `ptr`: codegen knows arrays from `Symbol::value_type` and the types that the type
   checker stores in the AST. A missing one makes variables share an array without an error
 - `len`, `push` and `pop` are resolved by the type checker (`FunctionCallAST::setBuiltin`), only if undeclared
 - `// EXPECTED_RUNTIME_ERROR:` in a `.k` test checks stderr and exit code 1
-- Array memory is never released. Next: reference counting for arrays and closures together, see `suggest.md`
 - Tests: 82 integration tests, 15 unit test suites, all passing
 
 ## Update (2026-12-23): Multiple Error Reporting ✅

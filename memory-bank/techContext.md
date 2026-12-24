@@ -135,7 +135,7 @@ All commits must follow the standardized template defined in `rules/commit_log.m
 - **Target**: Generic LLVM IR (platform-independent)
 - **Function Model**: `main` holds the top-level statements; each `fn` becomes an internal function
 - **Type System**: Static `int` (i64), `float` (double), `bool` (i1), `string`, function and array (ptr) types; see `specs/types.md`
-- **Memory Model**: Stack-allocated variables via alloca; closures, arrays and `mut()` captures on the heap, never freed
+- **Memory Model**: Stack-allocated variables via alloca; closures, arrays and shared variables on the heap, reference counted (`specs/memory.md`)
 
 ## Testing Strategy
 

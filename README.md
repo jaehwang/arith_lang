@@ -46,6 +46,7 @@ ArithLang은 LLVM을 사용하여 산술 표현식을 실행 가능한 코드로
 [Print Statement Specification](specs/print.md) 문서에서 고급 printf-like 출력 기능의 상세한 명세를 확인할 수 있습니다.
 [`Variable System`](specs/variables.md) 문서에서 불변-기본 변수 시스템과 `mut` 키워드 명세를 확인하세요.
 [Arrays](specs/arrays.md) 문서에서 배열의 타입 규칙, 값 의미, 실행 오류를 확인할 수 있습니다.
+[Memory](specs/memory.md) 문서에서 배열과 클로저의 메모리가 언제 해제되는지 확인할 수 있습니다.
 
 ### 지원되는 문법 요소
 
@@ -165,7 +166,7 @@ print sum(a);                    // 15
 
 - **변경**: 원소 대입, `push`, `pop`은 `mut` 변수에만 쓸 수 있습니다.
 - **함수**: 인자로 받은 배열을 바꿔도 호출한 쪽의 배열은 그대로입니다. 바꾼 배열을 반환하세요.
-- **메모리**: 배열의 메모리는 프로그램이 끝날 때까지 해제되지 않습니다.
+- **메모리**: 더 쓰지 않는 배열과 함수는 자동으로 해제됩니다. 서로를 가리키는 클로저는 예외입니다 ([Memory](specs/memory.md) 참조).
 
 ## 디렉토리 구조
 
@@ -229,6 +230,8 @@ make
 # 모든 통합 테스트 실행
 ./test_runner.sh
 ```
+
+**메모리 검사:** `./memory_test.sh`는 `.k` 테스트를 AddressSanitizer로 실행해 누수와 해제 후 사용을 찾습니다 (`clang` 필요).
 
 **테스트 러너 기능:**
 - `tests/k/` 디렉토리의 모든 `.k` 파일을 컴파일

@@ -444,15 +444,15 @@ main.cpp → parser.h → lexer.h → type_check.h → ast.h → codegen.h
 
 ### Function/Closure Pattern ✅ **IMPLEMENTED**
 - Function literals are first-class expressions: `fn(x) => x * 2`
-- A function value is a `ptr` to a heap bundle `{fn_ptr, env_ptr}`; env holds 8-byte capture slots
-- Immutable captures: values copied into env at closure creation
-- Every generated function takes the env pointer as its last parameter
-- Mutable captures (`mut(var)`): shared via pointer; original variable must be `mut`
+- A function value is a `ptr` to an object `{count, drop, code, captures...}` with 8-byte capture slots (`specs/memory.md`)
+- Immutable captures: values copied into the closure when it is created
+- Every generated function takes its closure as its last parameter
+- Mutable captures (`mut(var)`): the variable lives in a cell that the closure shares; it must be `mut`
 - `function_codegen.cpp` handles all function/closure IR emission
 
 ### Array Pattern (`specs/arrays.md`)
-- An array value is a `ptr` to a heap header `{data, length, capacity, shared}` with 8-byte element slots
-- Reading an array as a value sets `shared`; changing a shared array copies it first and stores the copy
+- An array value is a `ptr` to an object `{count, drop, data, length, capacity}` with 8-byte element slots
+- Reading an array as a value raises `count`; changing an array with a count above 1 copies it first and stores the copy
 - Changes take the address of the variable or element, after all indexes and the value are evaluated
 - The runtime helpers are added to the module on first use, so other programs keep their IR
 

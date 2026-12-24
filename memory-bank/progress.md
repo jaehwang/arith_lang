@@ -149,6 +149,7 @@ All compiler phases are **fully implemented and optimized**:
 - **Closures**: Immutable captures by default; `mut(var)` for mutable captures ✅ **NEW**
 - **Higher-Order Functions**: Functions as values, passed to/returned from functions ✅ **NEW**
 - **Recursive Functions**: Self-referential functions via named bindings ✅ **NEW**
+- **Memory Release** (2026-12-24): reference counting for arrays, closures and shared variables; see `specs/memory.md`
 - **Arrays** (2026-12-24): value semantics with copy on write, bounds checks, `for` loops; see `specs/arrays.md`
 
 ### Test Coverage
@@ -198,7 +199,7 @@ The compiler successfully handles complex programs including:
 ### By Design Limitations ✅
 - **Single Scope**: Global variable scope (appropriate for language simplicity)
 - **Limited annotations**: Only function parameters, results and `mut` declarations can have a type
-- **No memory release**: Arrays and closures stay allocated until the program ends
+- **Cycles are not released**: A closure stored in a variable that it captures with `mut()` stays allocated until the program ends
 - **Limited Error Recovery**: Stops on first syntax error (acceptable for educational compiler)
 
 ### No Outstanding Issues ✅

@@ -44,6 +44,7 @@ Herdr pane, and follow it. The file does not apply to panes it does not list.
 - **Build**: `cmake --build build`
 - **Unit tests**: `cd build && ctest` 
 - **Integration tests**: `./test_runner.sh` (MUST be run from project root directory)
+- **Memory tests**: `./memory_test.sh` after any change to code generation (needs `clang`)
 
 ## Directory-Specific AGENTS.md Files
 
