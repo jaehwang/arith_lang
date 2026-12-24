@@ -1,12 +1,13 @@
-// EXPECTED: array_mutability_errors.k:14:1: error: cannot change immutable variable 'a'
-// EXPECTED: array_mutability_errors.k:15:28: error: cannot change immutable parameter 'p'
-// EXPECTED: array_mutability_errors.k:16:17: error: cannot change 'm' from inside a function
+// EXPECTED: array_mutability_errors.k:15:1: error: cannot change immutable variable 'a'
+// EXPECTED: array_mutability_errors.k:16:28: error: cannot change immutable parameter 'p'
+// EXPECTED: array_mutability_errors.k:17:17: error: cannot change 'm' from inside a function
 // EXPECTED: help: add 'mut(m)' after the parameter list to modify it
-// EXPECTED: array_mutability_errors.k:17:23: error: cannot change loop variable 'row'
-// EXPECTED: array_mutability_errors.k:18:5: error: 'push' needs a variable or an element of one
-// EXPECTED: array_mutability_errors.k:19:6: error: cannot change read-only import 'shared'
+// EXPECTED: array_mutability_errors.k:18:23: error: cannot change loop variable 'row'
+// EXPECTED: array_mutability_errors.k:19:5: error: 'push' needs a variable or an element of one
+// EXPECTED: array_mutability_errors.k:20:6: error: cannot change read-only import 'shared'
 // EXPECTED: help: import it as mutable: 'mut shared'
-// EXPECTED: 6 errors found
+// EXPECTED: array_mutability_errors.k:21:1: error: cannot assign to read-only import 'shared'
+// EXPECTED: 7 errors found
 
 import { shared } from "modules/array_state";
 a = [1, 2];
@@ -17,3 +18,4 @@ g = fn() { push(m[0], 2); };
 for (row in m) { push(row, 1); }
 push([1], 2);
 push(shared, 3);
+shared = [];

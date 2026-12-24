@@ -166,6 +166,16 @@ TEST(ArrayParser, ReportsForErrorsOnce) {
     EXPECT_REJECTS("for (i = 0; i < 3; i = i + 1) { print i; }\nprint 1;", "1:8 Expected 'in' after loop variable");
 }
 
+// Only the header and the body of a C-style 'for' are skipped, not the statements after it
+TEST(ArrayParser, CStyleForDoesNotHideLaterErrors) {
+    const std::string later = "x = ;\ny = 1 +;\nf = fn() { q = ; };\nz = ;\n";
+    EXPECT_EQ(countErrors("for (i = 0; i < 3; i = i + 1)\n  print i;\n" + later), 5u);
+    EXPECT_EQ(countErrors("for (i = 0; i < 3; i = i + 1)\n  s = s + i;\n" + later), 5u);
+    EXPECT_EQ(countErrors("for (i = (0); i < f(3); i = i + 1) { print i; }\n" + later), 5u);
+    EXPECT_EQ(countErrors("for (i = 0; i < 3; i = i + 1 { print i; }\n" + later), 5u);
+    EXPECT_EQ(countErrors("for (i = 0; i < 3; i = i + 1\nprint 1;\n" + later), 5u);
+}
+
 TEST(ArrayParser, RecoversAtFor) {
     EXPECT_EQ(countErrors("x = 1\nfor (y in [1]) { print y }\nz = ;"), 3u);
     EXPECT_EQ(countErrors("x = (1 + ;\nfor (y in [1]) { print y; }"), 1u);
@@ -222,6 +232,18 @@ TEST(ArrayTypes, EmptyLiteralNeedsAType) {
     }
     // The type of a broken variable would have been known
     EXPECT_REJECTS("mut a = [missing]; a = [];", "cannot find value 'missing'");
+}
+
+// Assigning '[]' to a variable that cannot change reports that, like any other value
+TEST(ArrayTypes, EmptyLiteralForReadOnlyVariable) {
+    for (const std::string value : {"[]", "[2]", "[1.5]"}) {
+        EXPECT_REJECTS("a = [1]; a = " + value + ";", "1:10 Cannot reassign to immutable variable 'a'");
+        EXPECT_REJECTS("f = fn(p: [int]) { p = " + value + "; };", "Cannot reassign to immutable parameter 'p'");
+        EXPECT_REJECTS("f = fn(p: [int]) { g = fn() { p = " + value + "; }; };", "Cannot reassign to immutable parameter 'p'");
+    }
+    EXPECT_REJECTS("a = [[1]]; a = [[]];", "Cannot reassign to immutable variable 'a'");
+    // Here a is a new variable
+    EXPECT_REJECTS("a = [1]; while (true) { a = []; }", "cannot infer the element type of an empty array");
 }
 
 TEST(ArrayTypes, ArrayTypesMatchExactly) {

@@ -744,11 +744,16 @@ std::unique_ptr<ASTNode> Parser::parseForStatement() {
     getNextToken(); // consume identifier
     
     if (currentToken.type == TOK_ASSIGN) {
-        // 'for (i = 0; i < n; ...) { ... }': the ';' in the header do not end the statement
+        // 'for (i = 0; i < n; ...) { ... }': the ';' in the header do not end the statement, so skip up to its ')'
         SourceLocation loc = currentToken.range.start;
-        while (currentToken.type != TOK_LBRACE && currentToken.type != TOK_RBRACE && currentToken.type != TOK_EOF)
+        int depth = 1;
+        while (depth > 0 && currentToken.type != TOK_LBRACE && currentToken.type != TOK_RBRACE &&
+               currentToken.type != TOK_EOF && !isStatementKeyword()) {
+            if (currentToken.type == TOK_LPAREN) ++depth;
+            if (currentToken.type == TOK_RPAREN) --depth;
             getNextToken();
-        errorAt("Expected 'in' after loop variable\nhelp: 'for' runs over an array: 'for (x in a) { ... }'", loc);
+        }
+        throw ParseError("Expected 'in' after loop variable\nhelp: 'for' runs over an array: 'for (x in a) { ... }'", loc);
     }
     if (currentToken.type != TOK_IN)
         errorHere("Expected 'in' after loop variable");

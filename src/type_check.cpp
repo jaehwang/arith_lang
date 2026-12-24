@@ -717,7 +717,11 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
                 rhsType = inferExprType(assign->getValue(), env, filename, asPointer(expected));
             } catch (const UnknownElementType&) {
                 if (isBrokenTarget) return;  // the declaration would have given the type
-                throw;
+                // If the variable cannot be assigned at all, the checks below report that instead
+                const bool isReadOnly = !isMutDecl && existing && !existing->is_mutable &&
+                                        (existing->is_parameter || env.lookupCurrent(name));
+                if (!isReadOnly) throw;
+                rhsType = existing->type;
             }
             if (isBrokenTarget) return;  // nothing to check the value against
 
