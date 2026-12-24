@@ -34,7 +34,7 @@ string: "Hello, World!"         // UTF-8 strings with escape sequences
 bool: true | false              // Logical values
 
 // Composite Types (Future)
-array: [1, 2, 3]               // Homogeneous arrays
+array: [1, 2, 3]               // Homogeneous arrays (implemented, see arrays.md)
 object: { key: value }          // Key-value objects
 tuple: (x, y, z)               // Fixed-size heterogeneous tuples
 

@@ -11,10 +11,10 @@ ArithLang is an LLVM-based arithmetic expression compiler that transforms simple
 - **Variables**: Assignment and reference (x = 42)
 - **Control Flow**: 
   - Conditional statements (if-else)
-  - Loop constructs (while)
+  - Loop constructs (while, for over arrays)
 - **I/O**: Print statements for output (15-digit precision)
 - **Comments**: Line comments using // syntax
-- **Data Types**: `int`, `float`, `bool`, `string` and functions (see `specs/types.md`)
+- **Data Types**: `int`, `float`, `bool`, `string`, functions (see `specs/types.md`) and arrays (see `specs/arrays.md`)
 
 ### Technical Goals
 1. **LLVM Integration**: Generate LLVM IR code for all language constructs
@@ -31,7 +31,7 @@ ArithLang is an LLVM-based arithmetic expression compiler that transforms simple
 - Comprehensive testing framework
 
 ### Out of Scope
-- Complex data types (arrays, structures)
+- Structures, tuples and objects
 - Advanced language features (classes, modules)
 - Optimization passes
 - Error recovery mechanisms

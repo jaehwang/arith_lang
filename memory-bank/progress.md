@@ -149,6 +149,7 @@ All compiler phases are **fully implemented and optimized**:
 - **Closures**: Immutable captures by default; `mut(var)` for mutable captures ✅ **NEW**
 - **Higher-Order Functions**: Functions as values, passed to/returned from functions ✅ **NEW**
 - **Recursive Functions**: Self-referential functions via named bindings ✅ **NEW**
+- **Arrays** (2026-12-24): value semantics with copy on write, bounds checks, `for` loops; see `specs/arrays.md`
 
 ### Test Coverage
 ```
@@ -196,7 +197,8 @@ The compiler successfully handles complex programs including:
 
 ### By Design Limitations ✅
 - **Single Scope**: Global variable scope (appropriate for language simplicity)
-- **Annotations on functions only**: Variables have no type annotations; types are static and inferred
+- **Limited annotations**: Only function parameters, results and `mut` declarations can have a type
+- **No memory release**: Arrays and closures stay allocated until the program ends
 - **Limited Error Recovery**: Stops on first syntax error (acceptable for educational compiler)
 
 ### No Outstanding Issues ✅
@@ -282,7 +284,7 @@ Complete printf-like functionality is documented in **`specs/print.md`** includi
 ### Potential Enhancements
 1. **Enhanced Diagnostics**: More detailed error messages with suggestions
 2. **Optimization**: LLVM optimization pass integration
-3. **Language Extensions**: Arrays, advanced data types (functions ✅ complete)
+3. **Language Extensions**: Advanced data types (functions, arrays ✅ complete)
 4. **IDE Support**: Language server protocol implementation
 
 ### Maintenance Focus

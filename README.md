@@ -33,7 +33,8 @@ ArithLang은 LLVM을 사용하여 산술 표현식을 실행 가능한 코드로
   - 이스케이프 시퀀스: `\n`, `\t`, `\"`, `\\`
   - 포맷 지정자: `%f`, `%.Nf`, `%g`, `%e`, `%d`, `%s`, `%%`
 - 조건문 지원 (if-else)
-- 반복문 지원 (while)
+- 반복문 지원 (while, 배열을 도는 for)
+- **배열**: `[1, 2, 3]`, `a[i]`, `len`, `push`, `pop` ([배열](#배열) 참조)
 - 라인 주석 지원 (`// comment`)
 - LLVM IR 코드 생성
 - IR 실행 지원
@@ -44,6 +45,7 @@ ArithLang은 LLVM을 사용하여 산술 표현식을 실행 가능한 코드로
 [Type System](specs/types.md) 문서에서 타입, 승격 규칙, 형변환을 확인할 수 있습니다.
 [Print Statement Specification](specs/print.md) 문서에서 고급 printf-like 출력 기능의 상세한 명세를 확인할 수 있습니다.
 [`Variable System`](specs/variables.md) 문서에서 불변-기본 변수 시스템과 `mut` 키워드 명세를 확인하세요.
+[Arrays](specs/arrays.md) 문서에서 배열의 타입 규칙, 값 의미, 실행 오류를 확인할 수 있습니다.
 
 ### 지원되는 문법 요소
 
@@ -69,10 +71,16 @@ ArithLang은 LLVM을 사용하여 산술 표현식을 실행 가능한 코드로
       statements
   }
   ```
+- **배열 순회**: `for` 루프
+  ```
+  for (x in array) {
+      statements
+  }
+  ```
 
 ### 타입 시스템
 
-모든 표현식의 타입은 컴파일 시점에 추론됩니다. 타입 표기는 함수의 파라미터와 반환값에만 쓸 수 있습니다.
+모든 표현식의 타입은 컴파일 시점에 추론됩니다. 타입 표기는 함수의 파라미터와 반환값, `mut` 선언에만 쓸 수 있습니다.
 
 | 타입 | 표현 | 리터럴 | `print x;` 출력 |
 |------|------|--------|-----------------|
@@ -81,13 +89,14 @@ ArithLang은 LLVM을 사용하여 산술 표현식을 실행 가능한 코드로
 | `bool` | 참/거짓 | `true`, `false` | `true` |
 | `string` | 문자열 | `"hi"` | `hi` (개행 없음) |
 | `fn(T1, T2) -> R` | 함수 | `fn(x) => x` | 출력 불가 |
+| `[T]` | `T`의 배열 | `[1, 2]` | 출력 불가 |
 
 - **산술 연산**: 피연산자를 `bool` → `int` → `float` 순서로 승격합니다. `bool`끼리의 연산 결과는 `int`입니다.
 - **나눗셈**: `/`의 결과는 항상 `float`입니다. 정수 몫은 `int(a / b)`로 구합니다.
 - **비교 연산**: 결과는 `bool`입니다.
 - **조건식**: `if`와 `while`은 `int`, `float`, `bool`을 받으며, 0이 아니면 참입니다.
 - **가변 변수**: `mut` 변수는 첫 값의 타입을 유지합니다. 더 넓은 타입의 값을 대입하면 컴파일 에러입니다.
-- **문자열과 함수**: 산술, 비교, 조건식, 형변환에 쓸 수 없습니다.
+- **문자열, 함수, 배열**: 산술, 비교, 조건식, 형변환에 쓸 수 없습니다.
 
 ```
 print 1 + 2.5;        // 3.500000000000000
@@ -130,6 +139,33 @@ print fact(20);          // 2432902008176640000
 - **캡처한 변수**: 원래 타입을 유지합니다.
 
 전체 규칙은 [Type System](specs/types.md) 문서를 참조하세요.
+
+### 배열
+
+```
+mut a = [1, 2, 3];               // [int]
+b = a;
+a[0] = 10;
+push(a, 4);
+print len(a);                    // 4
+print b[0];                      // 1: 배열은 값처럼 동작하므로 b는 그대로
+print pop(a);                    // 4
+
+mut names: [string] = [];        // 빈 배열은 타입 표기 필요
+push(names, "kim");
+
+sum = fn(xs: [int]) -> int {
+    mut s = 0;
+    for (x in xs) { s = s + x; }
+    return s;
+};
+print sum(a);                    // 15
+// print a[9];                   // 실행 오류: index 9 is out of range for an array of length 3
+```
+
+- **변경**: 원소 대입, `push`, `pop`은 `mut` 변수에만 쓸 수 있습니다.
+- **함수**: 인자로 받은 배열을 바꿔도 호출한 쪽의 배열은 그대로입니다. 바꾼 배열을 반환하세요.
+- **메모리**: 배열의 메모리는 프로그램이 끝날 때까지 해제되지 않습니다.
 
 ## 디렉토리 구조
 
@@ -308,6 +344,7 @@ Progress: % complete
 - **제어 구조**: `test_if.k`, `test_if_false.k`, `test_while.k`
 - **타입 시스템**: `test_types_basic.k`, `test_types_cast.k`, `test_types_functions.k`, `test_types_mutation_error.k`
 - **함수 타입**: `function_types.k`, `function_types_values.k`, `function_types_string.k`, `function_types_param_error.k`
+- **배열**: `array_basic.k`, `array_value_semantics.k`, `array_nested.k`, `array_closure.k`, `array_sort.k`
 - **기타**: `test_precedence.k`, `test_unary_minus.k`, `test_complete_printf.k`
 
 ## IR 실행 방법

@@ -450,6 +450,12 @@ main.cpp → parser.h → lexer.h → type_check.h → ast.h → codegen.h
 - Mutable captures (`mut(var)`): shared via pointer; original variable must be `mut`
 - `function_codegen.cpp` handles all function/closure IR emission
 
+### Array Pattern (`specs/arrays.md`)
+- An array value is a `ptr` to a heap header `{data, length, capacity, shared}` with 8-byte element slots
+- Reading an array as a value sets `shared`; changing a shared array copies it first and stores the copy
+- Changes take the address of the variable or element, after all indexes and the value are evaluated
+- The runtime helpers are added to the module on first use, so other programs keep their IR
+
 ### Adding New Data Types
 1. Extend `Type` in `include/types.h` and `Parser::parseType()`
 2. Add the rules to `specs/types.md` and `src/type_check.cpp`
