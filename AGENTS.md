@@ -34,6 +34,11 @@ AI must follow the comment guidelines in rules/anchor-comments.md file.
 
 AI must follow the commit message writing guidelines in rules/commit-log.md file.
 
+## Agent Roles
+
+When `HERDR_ENV=1`, AI must read rules/agent-roles.md at the start of every session, find its role by the name of its
+Herdr pane, and follow it. The file does not apply to panes it does not list.
+
 ## Test Commands
 
 - **Build**: `cmake --build build`
