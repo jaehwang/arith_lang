@@ -78,12 +78,17 @@ public:
     void setSignature(Type type) { signature = std::move(type); }
 };
 
+// Array operations that are called like functions (specs/arrays.md)
+enum class Builtin { None, Len, Push, Pop };
+
 // FunctionCallAST: callee(arg1, arg2, ...)
 class FunctionCallAST : public ExprAST {
     std::unique_ptr<ExprAST> callee;
     std::vector<std::unique_ptr<ExprAST>> args;
     SourceLocation call_location;
     Type signature;  // type of the callee
+    Builtin builtin = Builtin::None;
+    Type element_type;  // only for a builtin: element type of its array
 public:
     FunctionCallAST(std::unique_ptr<ExprAST> callee,
                     std::vector<std::unique_ptr<ExprAST>> args,
@@ -98,6 +103,11 @@ public:
     const std::vector<std::unique_ptr<ExprAST>>& getArgs() const { return args; }
     const SourceLocation& getCallLocation() const { return call_location; }
     void setSignature(Type type) { signature = std::move(type); }  // set by the type checker
+    // AIDEV-NOTE: set by the type checker when the callee is an undeclared 'len', 'push' or 'pop'.
+    // The callee and signature are then meaningless, and the first argument is the array.
+    void setBuiltin(Builtin b, Type element) { builtin = b; element_type = std::move(element); }
+    Builtin getBuiltin() const { return builtin; }
+    const Type& getElementType() const { return element_type; }
 };
 
 // Returns true if varName is a free variable of fn (not a parameter, not an explicit capture,

@@ -1,9 +1,11 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 #include <string>
 #include "lexer.h"
+#include "types.h"
 
 namespace llvm {
     class Value;
@@ -136,6 +138,8 @@ class AssignmentExprAST : public ExprAST {
     bool is_mutable_declaration;
     AssignmentType assignment_type;
     SourceLocation name_location; // location of variable name for diagnostics
+    std::optional<Type> declared_type;  // annotation of a mut declaration
+    std::optional<Type> variable_type;
 public:
     AssignmentExprAST(const std::string& varName, std::unique_ptr<ExprAST> value)
         : varName(varName), value(std::move(value)), is_mutable_declaration(false), assignment_type(AssignmentType::DECLARATION), name_location{} {}
@@ -155,6 +159,12 @@ public:
     ExprAST* getValue() const { return value.get(); }
     bool isMutableDeclaration() const { return is_mutable_declaration; }
     AssignmentType getAssignmentType() const { return assignment_type; }
+    const std::optional<Type>& getDeclaredType() const { return declared_type; }
+    void setDeclaredType(Type type) { declared_type = std::move(type); }  // set by the parser
+    // AIDEV-NOTE: type of the assigned variable, set by the type checker. Codegen needs it to tell arrays from
+    // other ptr values and to widen 'mut x: float = 1;'. Empty in tests that skip the type checker.
+    const std::optional<Type>& getVariableType() const { return variable_type; }
+    void setVariableType(Type type) { variable_type = std::move(type); }
     const SourceLocation& getNameLocation() const { return name_location; }
 };
 

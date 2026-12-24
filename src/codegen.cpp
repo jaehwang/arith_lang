@@ -248,7 +248,8 @@ llvm::Type* CodeGen::toLLVMType(const Type& type) {
         case TypeKind::Int:   return llvm::Type::getInt64Ty(*context);
         case TypeKind::Float: return llvm::Type::getDoubleTy(*context);
         case TypeKind::String:
-        case TypeKind::Function: break;
+        case TypeKind::Function:
+        case TypeKind::Array: break;
     }
     return llvm::PointerType::getUnqual(*context);
 }

@@ -5,13 +5,14 @@
 #include <vector>
 
 // Ordered so that each numeric kind widens to the ones after it: Bool -> Int -> Float
-enum class TypeKind { Bool, Int, Float, String, Function };
+enum class TypeKind { Bool, Int, Float, String, Function, Array };
 
 // Static type of an ArithLang value (see specs/types.md)
 struct Type {
     TypeKind kind = TypeKind::Float;
     std::vector<Type> params;            // only for Function
     std::shared_ptr<const Type> result;  // only for Function, never null there
+    std::shared_ptr<const Type> element; // only for Array, never null there
 
     Type() = default;
     Type(TypeKind kind) : kind(kind) {}
@@ -23,12 +24,20 @@ struct Type {
         return t;
     }
 
+    static Type array(Type element) {
+        Type t(TypeKind::Array);
+        t.element = std::make_shared<const Type>(std::move(element));
+        return t;
+    }
+
+    bool isArray() const { return kind == TypeKind::Array; }
     bool isFunction() const { return kind == TypeKind::Function; }
     bool isNumeric() const { return kind <= TypeKind::Float; }
 
-    // Function types match only when every parameter and the result match
+    // Function types match only when every parameter and the result match, array types when the elements do
     bool operator==(const Type& other) const {
         if (kind != other.kind) return false;
+        if (isArray()) return *element == *other.element;
         return !isFunction() || (params == other.params && *result == *other.result);
     }
 
@@ -39,6 +48,7 @@ struct Type {
             case TypeKind::Int: return "int";
             case TypeKind::Float: return "float";
             case TypeKind::String: return "string";
+            case TypeKind::Array: return "[" + element->toString() + "]";
             case TypeKind::Function: break;
         }
         std::string text = "fn(";
