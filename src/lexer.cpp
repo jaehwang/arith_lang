@@ -165,6 +165,10 @@ Token Lexer::handleKeywordOrIdentifier(const std::string& identifier, const Sour
         return Token(TOK_ELSE, identifier, 0.0, r);
     } else if (identifier == "while") {
         return Token(TOK_WHILE, identifier, 0.0, r);
+    } else if (identifier == "for") {
+        return Token(TOK_FOR, identifier, 0.0, r);
+    } else if (identifier == "in") {
+        return Token(TOK_IN, identifier, 0.0, r);
     } else if (identifier == "mut") {
         return Token(TOK_MUT, identifier, 0.0, r);
     } else if (identifier == "fn") {
@@ -202,7 +206,7 @@ Token Lexer::handleOperator(char ch, const SourceLocation& startLoc) {
             }
             return Token(TOK_MINUS, "-", 0.0, SourceRange{curStart, currentLocation()});
         case '+': case '*': case '/':
-        case '(': case ')': case '{': case '}':
+        case '(': case ')': case '{': case '}': case '[': case ']':
         case ';': case ',': case ':':
             return Token(static_cast<TokenType>(ch), std::string(1, ch), 0.0,
                          SourceRange{curStart, currentLocation()});

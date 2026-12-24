@@ -7,6 +7,7 @@
                  | "print" <print_args> ";"
                  | "if" "(" <expression> ")" <block> "else" <block>
                  | "while" "(" <expression> ")" <block>
+                 | "for" "(" <identifier> "in" <expression> ")" <block>
                  | <return_stmt>
 
 <print_args>    ::= <string_literal> ("," <expression>)*
@@ -16,8 +17,10 @@
 
 <return_stmt>  ::= "return" <expression>? ";"
 
-<assignment>   ::= <mut_qualifier>? <identifier> "=" <expression>
-<mut_qualifier>::= "mut"
+<assignment>   ::= <identifier> "=" <expression>
+                 | "mut" <identifier> (":" <type>)? "=" <expression>
+                 | <element_assign>
+<element_assign> ::= <identifier> ( "[" <expression> "]" )+ "=" <expression>
 
 <expression>   ::= <comparison> ( ("+" | "-") <comparison> )*
 
@@ -28,7 +31,7 @@
 <factor>       ::= "-" <call_expr>
                  | <call_expr>
 
-<call_expr>    ::= <primary> ( "(" <arg_list>? ")" )*
+<call_expr>    ::= <primary> ( "(" <arg_list>? ")" | "[" <expression> "]" )*
 
 <arg_list>     ::= <expression> ("," <expression>)*
 
@@ -39,6 +42,9 @@
                  | <string_literal>
                  | "(" <expression> ")"
                  | <function_literal>
+                 | <array_literal>
+
+<array_literal> ::= "[" <arg_list>? "]"
 
 <type_cast>    ::= ("int" | "float" | "bool") "(" <expression> ")"
 
@@ -55,6 +61,7 @@
 
 <type>             ::= "int" | "float" | "bool" | "string"
                      | "fn" "(" <type_list>? ")" "->" <type>
+                     | "[" <type> "]"
 
 <type_list>        ::= <type> ("," <type>)*
 
@@ -86,8 +93,17 @@ expression, so `y = (x = 3) * 2;`, `a = b = 3;` and `if (x = 3)` are errors.
 ## Language Features
 
 ### Types
-Values are `int`, `float`, `bool`, `string` or `function`. See [types.md](types.md) for literals,
+Values are `int`, `float`, `bool`, `string`, `function` or arrays. See [types.md](types.md) for literals,
 promotion, casts, output format and function types.
+
+### Arrays
+```
+mut a = [1, 2, 3];
+a[0] = 10;
+push(a, 4);
+for (x in a) { print x; }
+```
+See [arrays.md](arrays.md) for the operations and rules.
 
 ### First-Class Functions
 
@@ -201,12 +217,14 @@ The unary minus operator has higher precedence than all binary operators:
 ### Variables
 - Immutable-by-default declaration: `x = 42;`
 - Mutable declaration with `mut`: `mut i = 0; i = i + 1;`
+- Mutable declaration with a type: `mut a: [int] = [];`
 - Shadowing allowed: `x = x + 5;` (새 바인딩 생성)
 - 참고: 상세 의미론 및 에러 메시지는 `specs/variables.md` 참조
 
 ### Control Flow
 - **If statements**: `if (condition) { ... } else { ... }`
 - **While loops**: `while (condition) { ... }`
+- **For loops**: `for (x in array) { ... }`
 
 ### Input/Output
 - **Print statement**: Enhanced printf-like functionality

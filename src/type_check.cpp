@@ -1,5 +1,6 @@
 #include "type_check.h"
 #include "function_ast.h"
+#include "array_ast.h"
 #include "parse_error.h"
 #include "types.h"
 #include <stdexcept>
@@ -18,11 +19,17 @@ struct SymbolInfo {
     SourceLocation declLoc{};
     Type type;
     bool is_broken = false;     // its declaration has an error, so the type is unknown
+    bool is_loop_variable = false;
 };
 
 // Thrown when an expression uses a broken symbol. The error was reported at the declaration, so the
 // statement is skipped without another one.
 struct BrokenSymbolUse {};
+
+// An empty array literal where no type is known
+struct UnknownElementType : ParseError {
+    using ParseError::ParseError;
+};
 
 // What the return statements of one function return
 struct Returns {
@@ -33,6 +40,7 @@ struct Returns {
     std::vector<Value> values;
     std::optional<SourceLocation> withoutValue;  // the last plain 'return;'
     bool hasBroken = false;                      // a return value has an error
+    std::optional<Type> declared;                // from '-> type'
 };
 
 class TypeEnv {
@@ -40,10 +48,11 @@ public:
     void enterScope() { scopes.emplace_back(); }
     void exitScope() { if (!scopes.empty()) scopes.pop_back(); }
 
-    void enterFunction() {
+    void enterFunction(const std::optional<Type>& declaredResult) {
         enterScope();
         functionBases.push_back(scopes.size() - 1);
         returnStack.emplace_back();
+        returnStack.back().declared = declaredResult;
     }
     Returns exitFunction() {
         Returns result = std::move(returnStack.back());
@@ -217,6 +226,10 @@ void rejectFunction(const Type& type, const char* message, const SourceLocation&
     if (type.isFunction()) throw ParseError(message, loc);
 }
 
+void rejectArray(const Type& type, const char* message, const SourceLocation& loc) {
+    if (type.isArray()) throw ParseError(message, loc);
+}
+
 // True if every path through node ends in a return. A loop is always assumed to end.
 bool alwaysReturns(ASTNode* node) {
     if (dynamic_cast<ReturnStmtAST*>(node)) return true;
@@ -279,12 +292,18 @@ Type resolveResultType(const FunctionLiteralAST* fn, const Returns& returns, boo
     return result;
 }
 
+const Type* asPointer(const std::optional<Type>& type) { return type ? &*type : nullptr; }
+
 void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename);
 Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::string& filename, bool isRecursive);
 Type inferCallType(FunctionCallAST* call, TypeEnv& env, const std::string& filename);
+Type inferLiteralType(ArrayLiteralAST* literal, TypeEnv& env, const std::string& filename, const Type* expected);
+Type inferIndexType(IndexExprAST* index, TypeEnv& env, const std::string& filename);
+Type inferElementAssignmentType(IndexAssignExprAST* assign, TypeEnv& env, const std::string& filename);
 
-// Infer expression type and validate subexpressions
-Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
+// Infer expression type and validate subexpressions.
+// AIDEV-NOTE: expected is only a hint that array literals take their type from; the caller still checks the result
+Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename, const Type* expected = nullptr) {
     if (!expr) return TypeKind::Float;
 
     if (dynamic_cast<NumberExprAST*>(expr)) return TypeKind::Float;
@@ -323,6 +342,7 @@ Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
             throw ParseError("String literal cannot be used in unary operation", unary->getOperatorLocation());
         }
         rejectFunction(t, "function cannot be used in unary operation", unary->getOperatorLocation());
+        rejectArray(t, "array cannot be used in unary operation", unary->getOperatorLocation());
         return arithmeticType(t, t);
     }
 
@@ -337,6 +357,8 @@ Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
         }
         rejectFunction(lt, "function cannot be used in binary operation (left operand)", bin->getOperatorLocation());
         rejectFunction(rt, "function cannot be used in binary operation (right operand)", bin->getOperatorLocation());
+        rejectArray(lt, "array cannot be used in binary operation (left operand)", bin->getOperatorLocation());
+        rejectArray(rt, "array cannot be used in binary operation (right operand)", bin->getOperatorLocation());
         switch (bin->getOperator()) {
             case '+': case '-': case '*':
                 return arithmeticType(lt, rt);
@@ -355,7 +377,155 @@ Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename) {
         return inferCallType(call, env, filename);
     }
 
+    if (auto literal = dynamic_cast<ArrayLiteralAST*>(expr)) return inferLiteralType(literal, env, filename, expected);
+    if (auto index = dynamic_cast<IndexExprAST*>(expr)) return inferIndexType(index, env, filename);
+    if (auto assign = dynamic_cast<IndexAssignExprAST*>(expr)) return inferElementAssignmentType(assign, env, filename);
+
     return TypeKind::Float;
+}
+
+// Array literals, indexes and builtins (rules: specs/arrays.md)
+
+Type inferLiteralType(ArrayLiteralAST* literal, TypeEnv& env, const std::string& filename, const Type* expected) {
+    const auto& elements = literal->getElements();
+    const SourceLocation& loc = literal->getLiteralLocation();
+
+    if (expected && expected->isArray()) {
+        const Type& element = *expected->element;
+        for (size_t i = 0; i < elements.size(); ++i) {
+            Type type = inferExprType(elements[i].get(), env, filename, &element);
+            if (!isAssignable(element, type)) {
+                throw ParseError("mismatched types in array element " + std::to_string(i + 1) +
+                                     mismatchHelp(element, type), loc);
+            }
+        }
+        literal->setElementType(element);
+        return Type::array(element);
+    }
+
+    if (elements.empty()) {
+        if (expected) {
+            throw ParseError("mismatched types\nhelp: expected " + expected->toString() + ", found an empty array", loc);
+        }
+        throw UnknownElementType("cannot infer the element type of an empty array"
+                                 "\nhelp: declare the type: 'mut name: [int] = [];'", loc);
+    }
+
+    Type element = inferExprType(elements.front().get(), env, filename);
+    for (size_t i = 1; i < elements.size(); ++i) {
+        Type type = inferExprType(elements[i].get(), env, filename);
+        if (isAssignable(element, type)) continue;
+        if (!isAssignable(type, element)) {
+            throw ParseError("array elements have different types\nhelp: found " + element.toString() + " and " +
+                                 type.toString(), loc);
+        }
+        element = type;
+    }
+    literal->setElementType(element);
+    return Type::array(std::move(element));
+}
+
+// The error for a use of expr that needs an array
+std::string notAnArrayMessage(const std::string& message, ExprAST* expr, const Type& found, TypeEnv& env) {
+    std::string msg = message + found.toString();
+    auto* var = dynamic_cast<VariableExprAST*>(expr);
+    auto* symbol = var ? env.lookup(var->getName()) : nullptr;
+    if (symbol && symbol->is_parameter) {
+        msg += "\nhelp: annotate the parameter with an array type: '" + var->getName() + ": [float]'";
+    }
+    return msg;
+}
+
+Type inferIndexType(IndexExprAST* index, TypeEnv& env, const std::string& filename) {
+    const SourceLocation& loc = index->getIndexLocation();
+    Type array = inferExprType(index->getArray(), env, filename);
+    if (!array.isArray()) {
+        throw ParseError(notAnArrayMessage("cannot index a value of type ", index->getArray(), array, env), loc);
+    }
+    Type position = inferExprType(index->getIndex(), env, filename);
+    if (position.kind != TypeKind::Int) {
+        throw ParseError("array index must be an int" + mismatchHelp(TypeKind::Int, position), loc);
+    }
+    index->setElementType(*array.element);
+    return *array.element;
+}
+
+// Checks that the array in target can be changed: a mutable variable, or an element of one.
+// Call it after the type of target has been inferred.
+void checkArrayChange(ExprAST* target, const char* operation, TypeEnv& env, const SourceLocation& loc) {
+    while (auto* index = dynamic_cast<IndexExprAST*>(target)) target = index->getArray();
+    auto* var = dynamic_cast<VariableExprAST*>(target);
+    if (!var) {
+        throw ParseError(std::string(operation) + " needs a variable or an element of one"
+                         "\nhelp: store the array in a 'mut' variable first", loc);
+    }
+
+    const std::string& name = var->getName();
+    const SymbolInfo& symbol = *env.lookup(name);
+    if (symbol.is_mutable) {
+        if (!env.isOutsideCurrentFunction(name)) return;
+        throw ParseError("cannot change '" + name + "' from inside a function\nhelp: add 'mut(" + name +
+                             ")' after the parameter list to modify it", var->getNameLocation());
+    }
+    std::string msg;
+    if (!symbol.importedAs.empty()) {
+        msg = "cannot change read-only import '" + name + "'\nhelp: import it as mutable: '" + symbol.importedAs + "'";
+    } else if (symbol.is_loop_variable) {
+        msg = "cannot change loop variable '" + name + "'\nhelp: copy it first: 'mut copy = " + name + ";'";
+    } else if (symbol.is_parameter) {
+        msg = "cannot change immutable parameter '" + name + "'\nhelp: consider declaring the parameter as mutable: 'mut " +
+              name + "'";
+    } else {
+        msg = "cannot change immutable variable '" + name + "'\nhelp: consider making this binding mutable: 'mut " + name + "'";
+    }
+    throw ParseError(msg, var->getNameLocation());
+}
+
+Type inferElementAssignmentType(IndexAssignExprAST* assign, TypeEnv& env, const std::string& filename) {
+    Type element = inferIndexType(assign->getTarget(), env, filename);
+    checkArrayChange(assign->getTarget(), "an element assignment", env, assign->getNameLocation());
+    Type value = inferExprType(assign->getValue(), env, filename, &element);
+    if (!isAssignable(element, value)) {
+        throw ParseError("mismatched types in element assignment" + mismatchHelp(element, value), assign->getNameLocation());
+    }
+    return element;
+}
+
+// len, push or pop if the callee has that name and no variable hides it
+Builtin findBuiltin(ExprAST* callee, TypeEnv& env) {
+    auto* var = dynamic_cast<VariableExprAST*>(callee);
+    if (!var || env.lookup(var->getName())) return Builtin::None;
+    if (var->getName() == "len") return Builtin::Len;
+    if (var->getName() == "push") return Builtin::Push;
+    if (var->getName() == "pop") return Builtin::Pop;
+    return Builtin::None;
+}
+
+Type inferBuiltinCallType(FunctionCallAST* call, Builtin builtin, TypeEnv& env, const std::string& filename) {
+    const std::string quoted = builtin == Builtin::Len ? "'len'" : builtin == Builtin::Push ? "'push'" : "'pop'";
+    const SourceLocation& loc = call->getCallLocation();
+    const auto& args = call->getArgs();
+    const size_t arity = builtin == Builtin::Push ? 2 : 1;
+    if (args.size() != arity) {
+        throw ParseError(quoted + " expects " + std::to_string(arity) + " argument(s) but " +
+                             std::to_string(args.size()) + " were provided", loc);
+    }
+
+    ExprAST* target = args[0].get();
+    Type array = inferExprType(target, env, filename);
+    if (!array.isArray()) {
+        throw ParseError(notAnArrayMessage(quoted + " needs an array, found ", target, array, env), loc);
+    }
+    const Type& element = *array.element;
+    if (builtin != Builtin::Len) checkArrayChange(target, quoted.c_str(), env, loc);
+    if (builtin == Builtin::Push) {
+        Type value = inferExprType(args[1].get(), env, filename, &element);
+        if (!isAssignable(element, value)) {
+            throw ParseError("mismatched types in argument 2" + mismatchHelp(element, value), loc);
+        }
+    }
+    call->setBuiltin(builtin, element);
+    return builtin == Builtin::Pop ? element : Type(TypeKind::Int);
 }
 
 // isRecursive: the body refers to the variable the function is being assigned to
@@ -411,7 +581,7 @@ Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::strin
     }
 
     // Type-check body in function scope with params declared
-    env.enterFunction();
+    env.enterFunction(fnLit->getResultType());
     for (const auto& [name, info] : captured) {
         env.declare(name, /*is_mutable=*/true, info.declLoc, info.type);
         env.lookupCurrent(name)->is_broken = info.is_broken;
@@ -421,7 +591,7 @@ Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::strin
     }
     auto* bodyExpr = dynamic_cast<ExprAST*>(fnLit->getBody());
     if (bodyExpr && !dynamic_cast<AssignmentExprAST*>(bodyExpr)) {
-        Type type = inferExprType(bodyExpr, env, filename);
+        Type type = inferExprType(bodyExpr, env, filename, asPointer(fnLit->getResultType()));
         env.returns().values.push_back({std::move(type), fnLit->getFnLocation()});
     } else {
         typeCheckNode(fnLit->getBody(), env, filename);
@@ -441,6 +611,9 @@ Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::strin
 }
 
 Type inferCallType(FunctionCallAST* call, TypeEnv& env, const std::string& filename) {
+    const Builtin builtin = findBuiltin(call->getCallee(), env);
+    if (builtin != Builtin::None) return inferBuiltinCallType(call, builtin, env, filename);
+
     Type callee = inferExprType(call->getCallee(), env, filename);
     if (!callee.isFunction()) {
         std::string msg = "cannot call a value of type " + callee.toString();
@@ -460,7 +633,7 @@ Type inferCallType(FunctionCallAST* call, TypeEnv& env, const std::string& filen
                              std::to_string(args.size()) + " were provided", call->getCallLocation());
     }
     for (size_t i = 0; i < args.size(); ++i) {
-        Type arg = inferExprType(args[i].get(), env, filename);
+        Type arg = inferExprType(args[i].get(), env, filename, &callee.params[i]);
         if (!isAssignable(callee.params[i], arg)) {
             throw ParseError("mismatched types in argument " + std::to_string(i + 1) +
                                  mismatchHelp(callee.params[i], arg), call->getCallLocation());
@@ -473,6 +646,7 @@ Type inferCallType(FunctionCallAST* call, TypeEnv& env, const std::string& filen
 void checkCondition(const Type& type, const SourceLocation& loc) {
     rejectString(type, "condition cannot be a string", loc);
     rejectFunction(type, "condition cannot be a function", loc);
+    rejectArray(type, "condition cannot be an array", loc);
 }
 
 void typeCheckExpr(ExprAST* expr, TypeEnv& env, const std::string& filename) {
@@ -527,21 +701,33 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
                     if (functionBodyReferencesVar(fnLit, name)) {
                         env.declare(name, /*is_mutable=*/false, assign->getNameLocation(),
                                     fnLit->getSignature());
-                        inferFunctionType(fnLit, env, filename, /*isRecursive=*/true);
+                        assign->setVariableType(inferFunctionType(fnLit, env, filename, /*isRecursive=*/true));
                         return;  // declaration already in place; skip normal flow
                     }
                 }
             }
 
             // First infer RHS expression type (validates subexpressions)
-            Type rhsType = inferExprType(assign->getValue(), env, filename);
-
-            if (!isMutDecl) {
-                auto* target = env.lookup(name);
-                if (target && target->is_broken) return;  // nothing to check the value against
+            // An array literal takes its type from the annotation or from the variable it is assigned to.
+            const bool isBrokenTarget = !isMutDecl && existing && existing->is_broken;
+            std::optional<Type> expected = assign->getDeclaredType();
+            if (!isMutDecl && existing && existing->is_mutable && !isBrokenTarget) expected = existing->type;
+            Type rhsType;
+            try {
+                rhsType = inferExprType(assign->getValue(), env, filename, asPointer(expected));
+            } catch (const UnknownElementType&) {
+                if (isBrokenTarget) return;  // the declaration would have given the type
+                throw;
             }
+            if (isBrokenTarget) return;  // nothing to check the value against
 
             if (isMutDecl) {
+                if (const auto& declared = assign->getDeclaredType()) {
+                    if (!isAssignable(*declared, rhsType)) {
+                        throw ParseError("mismatched types" + mismatchHelp(*declared, rhsType), assign->getNameLocation());
+                    }
+                    rhsType = *declared;
+                }
                 // Explicit mutable declaration always declares in current scope
                 env.declare(name, /*is_mutable=*/true, assign->getNameLocation(),
                             rhsType);
@@ -604,6 +790,7 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
                     }
                 }
             }
+            assign->setVariableType(env.lookup(name)->type);
             return;
         }
 
@@ -614,11 +801,14 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
 
     // Print statement
     if (auto print = dynamic_cast<PrintStmtAST*>(node)) {
-        const char* message = "cannot print a function\nhelp: call it to print its result";
-        rejectFunction(inferExprType(print->getFormatExpr(), env, filename), message, print->getPrintLocation());
-        for (const auto& arg : print->getArgs()) {
-            rejectFunction(inferExprType(arg.get(), env, filename), message, print->getPrintLocation());
-        }
+        auto check = [&](ExprAST* value) {
+            const Type type = inferExprType(value, env, filename);
+            rejectFunction(type, "cannot print a function\nhelp: call it to print its result", print->getPrintLocation());
+            rejectArray(type, "cannot print an array\nhelp: print its elements: 'for (x in a) { print x; }'",
+                        print->getPrintLocation());
+        };
+        check(print->getFormatExpr());
+        for (const auto& arg : print->getArgs()) check(arg.get());
         return;
     }
 
@@ -649,10 +839,33 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
         return;
     }
 
+    // For statement: the variable has a scope of its own around the block
+    if (auto loop = dynamic_cast<ForStmtAST*>(node)) {
+        const bool isValid = env.guarded([&] {
+            Type array = inferExprType(loop->getIterable(), env, filename);
+            if (!array.isArray()) {
+                throw ParseError(notAnArrayMessage("'for' needs an array, found ", loop->getIterable(), array, env),
+                                 loop->getForLocation());
+            }
+            loop->setElementType(*array.element);
+        });
+        env.enterScope();
+        if (isValid) {
+            env.declare(loop->getVarName(), /*is_mutable=*/false, loop->getVarLocation(), loop->getElementType());
+            env.lookupCurrent(loop->getVarName())->is_loop_variable = true;
+        } else {
+            env.declareBroken(loop->getVarName(), /*is_mutable=*/false, loop->getVarLocation());
+        }
+        typeCheckNode(loop->getBody(), env, filename);
+        env.exitScope();
+        return;
+    }
+
     // Return statement: validate the return expression if present
     if (auto ret = dynamic_cast<ReturnStmtAST*>(node)) {
         if (ret->hasValue()) {
-            Type type = inferExprType(ret->getValue(), env, filename);
+            const std::optional<Type> declared = env.returns().declared;  // a nested function moves the original
+            Type type = inferExprType(ret->getValue(), env, filename, asPointer(declared));
             env.returns().values.push_back({std::move(type), ret->getReturnLocation()});
         } else {
             env.returns().withoutValue = ret->getReturnLocation();

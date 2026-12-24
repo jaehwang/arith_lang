@@ -38,6 +38,7 @@ private:
     std::unique_ptr<ASTNode> parsePrintStatement();
     std::unique_ptr<ASTNode> parseIfStatement();
     std::unique_ptr<ASTNode> parseWhileStatement();
+    std::unique_ptr<ASTNode> parseForStatement();
     std::unique_ptr<ASTNode> parseBlock(bool beforeElse = false);
     std::unique_ptr<ExprAST> parseBinOpRHS(int exprPrec, std::unique_ptr<ExprAST> lhs);
     std::unique_ptr<ExprAST> parsePrimary();
@@ -52,6 +53,8 @@ private:
     Type parseType();
     std::unique_ptr<ExprAST> parsePostfixExpr();
     std::unique_ptr<ExprAST> parseFunctionCall(std::unique_ptr<ExprAST> callee);
+    std::unique_ptr<ExprAST> parseIndex(std::unique_ptr<ExprAST> array);
+    std::unique_ptr<ExprAST> parseArrayLiteral();
     std::vector<CapturedVariable> parseCaptureClause();
     std::unique_ptr<ASTNode> parseReturnStatement();
     std::unique_ptr<ImportStmtAST> parseImportStatement();

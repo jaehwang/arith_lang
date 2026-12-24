@@ -435,7 +435,8 @@ are not loaded, so errors in those modules appear after it is fixed.
 
 **Parser** (`Parser::parseRecovering`, `synchronize`):
 - An error ends the current statement. Parsing continues after its `;`, or before the `}` of the enclosing block
-  or a keyword that starts a statement (`print`, `if`, `while`, `return`, `import`, `export`, and `mut` on a new line)
+  or a keyword that starts a statement (`print`, `if`, `while`, `for`, `return`, `import`, `export`, and `mut` on
+  a new line)
 - Braces opened while skipping are skipped as a whole, so a function with a broken header is one error
 - A block recovers its own statements, so an error in a function body does not end the function
 - A missing `;` before a new statement, a missing `else`, and a missing `}` before `else` are reported without
@@ -448,6 +449,8 @@ that contains it fails with the lexer's message.
 
 **Type checker**: an error ends the current statement. A name whose declaration failed is marked as broken, and
 statements that use it are skipped without an error.
+- The body of a `for` is checked even if its array has an error; the loop variable is then broken
+- The type of a broken variable is unknown, so assigning `[]` to it is not an error
 
 **Known limit**: a missing `{` after `while (...)` or `if (...)` inside a function can end the function too early
 and cause one more error.

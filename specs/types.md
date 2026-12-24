@@ -1,7 +1,7 @@
 # ArithLang Type System
 
-ArithLang infers a static type for every expression. Only function parameters and results can be
-annotated; see [Functions](#functions).
+ArithLang infers a static type for every expression. Only function parameters and results and `mut`
+declarations can be annotated; see [Functions](#functions) and [Mutable variables](#mutable-variables).
 
 | Type | Representation | Literals | `print x;` output |
 |------|----------------|----------|-------------------|
@@ -10,6 +10,7 @@ annotated; see [Functions](#functions).
 | `bool` | 1-bit | `true`, `false` | `true` |
 | `string` | constant text | `"hi"` | `hi` (no newline) |
 | `function` | closure | `fn(x) => x` | - |
+| `[T]` | array of `T`, see [arrays.md](arrays.md) | `[1, 2]` | - |
 
 A number literal with a decimal point or an exponent is a `float`; otherwise it is an `int`.
 An `int` literal above 9223372036854775807 is a compile error.
@@ -40,12 +41,13 @@ of `float` parameters.
 | `float(x)` | `true` becomes `1.0` |
 | `bool(x)` | `true` when `x` is not zero |
 
-Strings and functions cannot be converted. `int`, `float` and `bool` are not reserved words:
+Strings, functions and arrays cannot be converted. `int`, `float` and `bool` are not reserved words:
 they can name variables, but `int(...)`, `float(...)` and `bool(...)` always mean a cast.
 
 ## Mutable variables
 
-A `mut` variable keeps the type of its first value. Assignment may widen but never narrow:
+A `mut` variable keeps its declared type, or the type of its first value if it has none. Assignment may widen
+but never narrow:
 
 ```
 mut x = 1.0;
@@ -55,13 +57,13 @@ mut n = 0;
 n = n + 0.5;      // ERROR: expected int, found float
 ```
 
-Declare `mut n = 0.0;`, or convert with `n = int(n + 0.5);`.
+Declare `mut n: float = 0;`, or convert with `n = int(n + 0.5);`.
 
 ## Functions
 
 ### Annotations
 
-Parameters and results can have a type. Annotations are optional and exist only on functions.
+Parameters and results can have a type. Annotations are optional.
 
 ```
 inc   = fn(n: int) => n + 1;                      // fn(int) -> int
@@ -69,7 +71,7 @@ isPos = fn(x: float) -> bool { return x > 0; };   // fn(float) -> bool
 apply = fn(f: fn(float) -> float, x) => f(x);     // fn(fn(float) -> float, float) -> float
 ```
 
-A type is `int`, `float`, `bool`, `string` or a function type `fn(T1, T2) -> R`. The result of a
+A type is `int`, `float`, `bool`, `string`, an array type `[T]` or a function type `fn(T1, T2) -> R`. The result of a
 function type is required, and `->` groups to the right: `fn(int) -> fn(int) -> int` is a function
 that returns a function. These type names are not reserved words.
 
@@ -86,6 +88,7 @@ With `-> T`, every returned value must be assignable to `T`: the same type, or a
 | Numbers, no parameter is annotated | `float` |
 | Strings | `string` |
 | Functions of the same type | That function type |
+| Arrays of the same type | That array type |
 | None | `float` |
 | Anything else, such as a number and a string | Error |
 
@@ -102,7 +105,7 @@ nextInt = fn() mut(n) -> int { n = n + 1; return n; };  // fn() -> int
 A function that refers to itself needs a result type before its body is checked:
 
 - With an annotated parameter, `-> T` is required.
-- With no annotations, the result is `float`. Returning a string or a function is an error; add `-> T`.
+- With no annotations, the result is `float`. Returning a string, a function or an array is an error; add `-> T`.
 
 ```
 fact = fn(n: int) -> int { if (n <= 1) { return 1; } else { return n * fact(n - 1); } };
@@ -111,8 +114,8 @@ fact = fn(n: int) -> int { if (n <= 1) { return 1; } else { return n * fact(n - 
 ### Missing return
 
 A function whose result is a number returns `0` (or `false`) when it ends without a `return` or uses a
-plain `return;`. For a `string` or function result, both are errors. An `if` returns when both branches
-return. A `while` is always assumed to end, even `while (true)`.
+plain `return;`. For a `string`, function or array result, both are errors. An `if` returns when both branches
+return. A `while` or `for` is always assumed to end, even `while (true)`.
 
 ### Calls
 

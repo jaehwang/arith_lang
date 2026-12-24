@@ -103,6 +103,11 @@ add_executable(test_types tests/test_types.cpp)
 target_link_libraries(test_types arith_core ${llvm_libs} gtest_main)
 add_test(NAME TypeTests COMMAND test_types)
 
+# Array syntax, type rules and capture analysis
+add_executable(test_array_types tests/test_array_types.cpp)
+target_link_libraries(test_array_types arith_core ${llvm_libs} gtest_main)
+add_test(NAME ArrayTypeTests COMMAND test_array_types)
+
 # Module tests
 add_executable(test_modules tests/test_modules.cpp)
 target_link_libraries(test_modules arith_core ${llvm_libs} gtest_main)

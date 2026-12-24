@@ -1,4 +1,5 @@
 #include "function_ast.h"
+#include "array_ast.h"
 #include "codegen.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/BasicBlock.h"
@@ -63,7 +64,7 @@ private:
         } else if (auto* cast = dynamic_cast<TypeCastExprAST*>(node)) {
             visit(cast->getOperand());
         } else if (auto* call = dynamic_cast<FunctionCallAST*>(node)) {
-            visit(call->getCallee());
+            if (call->getBuiltin() == Builtin::None) visit(call->getCallee());
             for (const auto& arg : call->getArgs()) visit(arg.get());
         } else if (auto* fn = dynamic_cast<FunctionLiteralAST*>(node)) {
             // The enclosing function must capture what a nested function needs, to hand it on
@@ -85,6 +86,22 @@ private:
         } else if (auto* wh = dynamic_cast<WhileStmtAST*>(node)) {
             visit(wh->getCondition());
             visit(wh->getBody());
+        } else if (auto* loop = dynamic_cast<ForStmtAST*>(node)) {
+            // The array is evaluated before the loop variable exists
+            visit(loop->getIterable());
+            scopes.emplace_back();
+            scopes.back().insert(loop->getVarName());
+            visit(loop->getBody());
+            scopes.pop_back();
+        } else if (auto* literal = dynamic_cast<ArrayLiteralAST*>(node)) {
+            for (const auto& element : literal->getElements()) visit(element.get());
+        } else if (auto* index = dynamic_cast<IndexExprAST*>(node)) {
+            visit(index->getArray());
+            visit(index->getIndex());
+        } else if (auto* store = dynamic_cast<IndexAssignExprAST*>(node)) {
+            // Changes an existing variable, so unlike an assignment it never makes the name local
+            visit(store->getTarget());
+            visit(store->getValue());
         }
     }
 };
