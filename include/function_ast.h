@@ -18,6 +18,7 @@ struct FunctionParameter {
     bool is_mutable;
     SourceLocation location;
     std::optional<Type> type = std::nullopt;  // empty when not annotated
+    bool in_cell = false;  // like AssignmentExprAST::isInCell()
 };
 
 // CapturedVariable: a variable explicitly captured by a closure
@@ -68,6 +69,7 @@ public:
     llvm::Value* codegen() override;
 
     const std::vector<FunctionParameter>& getParams() const { return params; }
+    bool* inCellFlag(size_t param) { return &params[param].in_cell; }
     const std::vector<CapturedVariable>& getCaptures() const { return captures; }
     ASTNode* getBody() const { return body.get(); }
     bool isExpressionFunction() const { return is_expression_function; }

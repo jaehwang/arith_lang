@@ -2,6 +2,7 @@
 #include "array_ast.h"
 #include "array_runtime.h"
 #include "codegen.h"
+#include "memory_runtime.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Type.h"
@@ -164,13 +165,14 @@ llvm::Value* FunctionLiteralAST::codegen() {
     // Snapshot current values of immutable free variables from the outer scope
     std::vector<llvm::Value*> capturedValues;
     capturedValues.reserve(N_free);
-    std::vector<bool> capturedIsArray;
+    std::vector<Type> capturedValueTypes;
     for (const auto& varName : freeVars) {
         auto* val = cg.getBuilder().CreateLoad(
             cg.getVariableType(varName), cg.getVariable(varName), varName + "_snap");
         capturedValues.push_back(val);
-        capturedIsArray.push_back(cg.isArrayVariable(varName));
-        if (capturedIsArray.back()) array_runtime::markShared(val);
+        capturedValueTypes.push_back(cg.getValueType(varName));
+        if (capturedValueTypes.back().isArray()) array_runtime::markShared(val);
+        if (capturedValueTypes.back().isManaged()) memory_runtime::retain(cg.getBuilder(), val);
     }
 
     // Heap slots of the mutable captures, shared with the outer scope
@@ -178,12 +180,12 @@ llvm::Value* FunctionLiteralAST::codegen() {
     mutCapturedPtrs.reserve(N_mut);
     std::vector<llvm::Type*> mutCapturedTypes;
     mutCapturedTypes.reserve(N_mut);
-    std::vector<bool> mutCapturedIsArray;
+    std::vector<Type> mutCapturedValueTypes;
     auto* mallocFn = cg.getMallocDeclaration();
     for (const auto& cap : captures) {
         mutCapturedPtrs.push_back(cg.shareVariable(cap.name));
         mutCapturedTypes.push_back(cg.getVariableType(cap.name));
-        mutCapturedIsArray.push_back(cg.isArrayVariable(cap.name));
+        mutCapturedValueTypes.push_back(cg.getValueType(cap.name));
     }
 
     // Save current insert point to restore after inner function body generation
@@ -208,7 +210,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
     auto* entryBB = llvm::BasicBlock::Create(cg.getContext(), "entry", func);
     cg.getBuilder().SetInsertPoint(entryBB);
 
-    cg.enterScope();
+    cg.enterScope(/*is_function=*/true);
 
     // Declare user parameter allocas
     {
@@ -216,8 +218,9 @@ llvm::Value* FunctionLiteralAST::codegen() {
         for (auto& arg : func->args()) {
             if (i < (int)params.size()) {
                 auto* alloca = cg.declareVariable(params[i].name, params[i].is_mutable, params[i].location,
-                                                  arg.getType(), signature.params[i].isArray());
+                                                  arg.getType(), signature.params[i]);
                 cg.setInitStore(params[i].name, cg.getBuilder().CreateStore(&arg, alloca));
+                if (signature.params[i].isManaged()) cg.ownVariable(alloca);
                 ++i;
             }
         }
@@ -242,9 +245,9 @@ llvm::Value* FunctionLiteralAST::codegen() {
                 freeVars[i] + "_env_ptr");
             auto* capVal = cg.getBuilder().CreateLoad(
                 capturedValues[i]->getType(), elemPtr, freeVars[i] + "_cap");
-            // Declare a local alloca with the same name, shadowing the outer scope
+            // Declare a local alloca with the same name, shadowing the outer scope. The closure owns the value.
             auto* capAlloca = cg.declareVariable(freeVars[i], /*is_mutable=*/false, SourceLocation{},
-                                                  capVal->getType(), capturedIsArray[i]);
+                                                  capVal->getType(), capturedValueTypes[i]);
             cg.getBuilder().CreateStore(capVal, capAlloca);
         }
     }
@@ -262,7 +265,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
             auto* heapPtr = cg.getBuilder().CreateIntToPtr(
                 heapPtrI64, llvm::PointerType::getUnqual(cg.getContext()), cap.name + "_heap_ptr");
             cg.bindVariable(cap.name, heapPtr, mutCapturedTypes[j], /*is_mutable=*/true, cap.location,
-                            mutCapturedIsArray[j]);
+                            mutCapturedValueTypes[j]);
         }
     }
 
@@ -290,7 +293,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
         cg.getBuilder().CreateStore(selfEnvPtrI64, selfSlot1);
 
         auto* selfAlloca = cg.declareVariable(selfRefVar, /*is_mutable=*/false, SourceLocation{},
-                                              selfBundleMem->getType());
+                                              selfBundleMem->getType(), signature);
         cg.getBuilder().CreateStore(selfBundleMem, selfAlloca);
     }
 
@@ -302,10 +305,12 @@ llvm::Value* FunctionLiteralAST::codegen() {
         // The variable or element that was assigned and the caller now hold the same array
         const bool isAssignment = dynamic_cast<AssignmentExprAST*>(bodyExpr) || dynamic_cast<IndexAssignExprAST*>(bodyExpr);
         if (bodyVal && isAssignment && signature.result->isArray()) array_runtime::markShared(bodyVal);
+        if (bodyVal && isAssignment && signature.result->isManaged()) memory_runtime::retain(cg.getBuilder(), bodyVal);
     } else {
         // Block-style: statements generate code; ReturnStmtAST emits ret directly
         body->codegen();
         if (!cg.getBuilder().GetInsertBlock()->getTerminator()) {
+            cg.releaseFunction();
             // Fallthrough: implicit return of zero. The type checker allows it for numbers only;
             // for other results this block is unreachable.
             cg.getBuilder().CreateRet(llvm::Constant::getNullValue(funcType->getReturnType()));
@@ -410,7 +415,11 @@ llvm::Value* FunctionCallAST::codegen() {
     }
     argValues.push_back(envPtr);  // env pointer is the last argument
 
-    return cg.getBuilder().CreateCall(funcType, fnPtr, argValues, "calltmp");
+    // The function releases its arguments. It may also replace the variable that held the closure, so this
+    // reference keeps the closure alive until the call returns.
+    auto* result = cg.getBuilder().CreateCall(funcType, fnPtr, argValues, "calltmp");
+    if (returnsOwned(*callee)) memory_runtime::release(cg.getBuilder(), bundle);
+    return result;
 }
 
 llvm::Value* ReturnStmtAST::codegen() {
@@ -424,6 +433,7 @@ llvm::Value* ReturnStmtAST::codegen() {
     } else {
         retVal = llvm::Constant::getNullValue(retType);
     }
+    cg.releaseFunction();
     cg.getBuilder().CreateRet(retVal);
     return retVal;
 }

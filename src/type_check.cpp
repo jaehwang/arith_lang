@@ -20,6 +20,9 @@ struct SymbolInfo {
     Type type;
     bool is_broken = false;     // its declaration has an error, so the type is unknown
     bool is_loop_variable = false;
+    bool* in_cell = nullptr;    // flag of the declaration to set if the variable is shared; null if already in a cell
+
+    void share() const { if (in_cell) *in_cell = true; }
 };
 
 // Thrown when an expression uses a broken symbol. The error was reported at the declaration, so the
@@ -222,6 +225,7 @@ void collectExports(const ProgramAST& module, TypeEnv& env) {
                     exports[sym.publicName()].is_broken = true;
                     throw ParseError("cannot export '" + sym.name + "': it is not declared in this module", sym.location);
                 }
+                if (info->is_mutable) info->share();
                 if (!exports.emplace(sym.publicName(), *info).second) {
                     throw ParseError("name '" + sym.publicName() + "' exported multiple times", sym.location);
                 }
@@ -313,10 +317,19 @@ Type inferLiteralType(ArrayLiteralAST* literal, TypeEnv& env, const std::string&
 Type inferIndexType(IndexExprAST* index, TypeEnv& env, const std::string& filename);
 Type inferElementAssignmentType(IndexAssignExprAST* assign, TypeEnv& env, const std::string& filename);
 
+// Use inferExprType, which also stores the type in the expression
+Type computeExprType(ExprAST* expr, TypeEnv& env, const std::string& filename, const Type* expected);
+
 // Infer expression type and validate subexpressions.
 // AIDEV-NOTE: expected is only a hint that array literals take their type from; the caller still checks the result
 Type inferExprType(ExprAST* expr, TypeEnv& env, const std::string& filename, const Type* expected = nullptr) {
     if (!expr) return TypeKind::Float;
+    Type type = computeExprType(expr, env, filename, expected);
+    expr->setType(type);
+    return type;
+}
+
+Type computeExprType(ExprAST* expr, TypeEnv& env, const std::string& filename, const Type* expected) {
 
     if (dynamic_cast<NumberExprAST*>(expr)) return TypeKind::Float;
     if (dynamic_cast<IntExprAST*>(expr)) return TypeKind::Int;
@@ -589,6 +602,7 @@ Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::strin
                 "\nhelp: add 'mut(" + cap.name + ")' to the enclosing function",
                 cap.location);
         }
+        info->share();
         captured.emplace_back(cap.name, *info);
     }
 
@@ -598,8 +612,10 @@ Type inferFunctionType(FunctionLiteralAST* fnLit, TypeEnv& env, const std::strin
         env.declare(name, /*is_mutable=*/true, info.declLoc, info.type);
         env.lookupCurrent(name)->is_broken = info.is_broken;
     }
-    for (const auto& p : fnLit->getParams()) {
+    for (size_t i = 0; i < fnLit->getParams().size(); ++i) {
+        const auto& p = fnLit->getParams()[i];
         env.declare(p.name, p.is_mutable, p.location, p.type.value_or(TypeKind::Float), /*isParam=*/true);
+        env.lookupCurrent(p.name)->in_cell = fnLit->inCellFlag(i);
     }
     auto* bodyExpr = dynamic_cast<ExprAST*>(fnLit->getBody());
     if (bodyExpr && !dynamic_cast<AssignmentExprAST*>(bodyExpr)) {
@@ -714,6 +730,7 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
                         env.declare(name, /*is_mutable=*/false, assign->getNameLocation(),
                                     fnLit->getSignature());
                         assign->setVariableType(inferFunctionType(fnLit, env, filename, /*isRecursive=*/true));
+                        fnLit->setType(*assign->getVariableType());
                         return;  // declaration already in place; skip normal flow
                     }
                 }
@@ -749,6 +766,7 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
                 // Explicit mutable declaration always declares in current scope
                 env.declare(name, /*is_mutable=*/true, assign->getNameLocation(),
                             rhsType);
+                env.lookupCurrent(name)->in_cell = assign->inCellFlag();
             } else {
                 // No 'mut' keyword: check existing bindings
                 if (auto* cur = env.lookupCurrent(name)) {

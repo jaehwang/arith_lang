@@ -38,6 +38,7 @@ add_library(arith_core STATIC
     src/function_codegen.cpp
     src/array_codegen.cpp
     src/array_runtime.cpp
+    src/memory_runtime.cpp
     src/module_resolver.cpp
 )
 target_include_directories(arith_core PUBLIC include)
@@ -115,6 +116,12 @@ add_test(NAME ArrayCodeGenTests COMMAND test_array_codegen)
 add_executable(test_array_types tests/test_array_types.cpp)
 target_link_libraries(test_array_types arith_core ${llvm_libs} gtest_main)
 add_test(NAME ArrayTypeTests COMMAND test_array_types)
+
+# Reference-counted objects and the type information they need
+add_executable(test_memory_runtime tests/test_memory_runtime.cpp)
+target_compile_definitions(test_memory_runtime PRIVATE LLI_EXECUTABLE="${LLI_EXECUTABLE}")
+target_link_libraries(test_memory_runtime arith_core ${llvm_libs} gtest_main)
+add_test(NAME MemoryRuntimeTests COMMAND test_memory_runtime)
 
 # Module tests
 add_executable(test_modules tests/test_modules.cpp)

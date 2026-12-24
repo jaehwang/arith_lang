@@ -25,8 +25,14 @@ public:
 };
 
 class ExprAST : public ASTNode {
+    Type type;
 public:
     virtual ~ExprAST() = default;
+    // Set by the type checker, except on assignments to a variable (getVariableType()) and on the target of an
+    // element assignment (getElementType()). Float in tests that skip the type checker.
+    // AIDEV-NOTE: ask returnsOwned() in codegen.h whether a value must be released, not this type alone.
+    const Type& getType() const { return type; }
+    void setType(Type t) { type = std::move(t); }
 };
 
 // AIDEV-NOTE: NumberExprAST is the Float (double) literal; integer literals use IntExprAST.
@@ -140,6 +146,7 @@ class AssignmentExprAST : public ExprAST {
     SourceLocation name_location; // location of variable name for diagnostics
     std::optional<Type> declared_type;  // annotation of a mut declaration
     std::optional<Type> variable_type;
+    bool in_cell = false;
 public:
     AssignmentExprAST(const std::string& varName, std::unique_ptr<ExprAST> value)
         : varName(varName), value(std::move(value)), is_mutable_declaration(false), assignment_type(AssignmentType::DECLARATION), name_location{} {}
@@ -165,6 +172,10 @@ public:
     // other ptr values and to widen 'mut x: float = 1;'. Empty in tests that skip the type checker.
     const std::optional<Type>& getVariableType() const { return variable_type; }
     void setVariableType(Type type) { variable_type = std::move(type); }
+    // AIDEV-NOTE: true if this declares a variable that a mut() capture or an export shares, so that it needs a cell
+    // (specs/memory.md). Set by the type checker through the pointer, because the capture comes after the declaration.
+    bool isInCell() const { return in_cell; }
+    bool* inCellFlag() { return &in_cell; }
     const SourceLocation& getNameLocation() const { return name_location; }
 };
 

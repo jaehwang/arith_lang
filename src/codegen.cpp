@@ -1,8 +1,10 @@
 #include "codegen.h"
+#include "array_ast.h"
 #include "array_runtime.h"
 #include "ast.h"
 #include "function_ast.h"
 #include "lexer.h"
+#include "memory_runtime.h"
 #include "parser.h" // for ParseError
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Function.h"
@@ -21,6 +23,7 @@ CodeGen::CodeGen(const std::string& moduleName, const std::string& sourceFile) :
     builder = std::make_unique<llvm::IRBuilder<>>(*context);
     // Initialize global scope
     scopes.emplace_back();
+    ownedScopes.emplace_back();
     
     if (!sourceFileName.empty()) {
         module->setSourceFileName(sourceFileName);
@@ -33,7 +36,7 @@ llvm::AllocaInst* CodeGen::createVariable(const std::string& name) {
 
 llvm::AllocaInst* CodeGen::declareVariable(const std::string& name, bool is_mutable,
                                            const SourceLocation& loc,
-                                           llvm::Type* type, bool is_array) {
+                                           llvm::Type* type, const Type& value_type) {
     if (!type) type = llvm::Type::getDoubleTy(*context);
     // Ensure we have a valid insertion point and function (unit tests may call without setup)
     llvm::Function* function = nullptr;
@@ -55,7 +58,7 @@ llvm::AllocaInst* CodeGen::declareVariable(const std::string& name, bool is_muta
     llvm::IRBuilder<> tmpB(&function->getEntryBlock(), function->getEntryBlock().begin());
     llvm::AllocaInst* alloca = tmpB.CreateAlloca(type, nullptr, name);
     int scope_level = static_cast<int>(scopes.size()) - 1;
-    scopes.back()[name] = Symbol{name, alloca, type, is_mutable, true, loc, scope_level, is_array};
+    scopes.back()[name] = Symbol{name, alloca, type, is_mutable, true, loc, scope_level, value_type};
     return alloca;
 }
 
@@ -78,9 +81,9 @@ llvm::Type* CodeGen::getVariableType(const std::string& name) const {
     return s ? s->type : nullptr;
 }
 
-bool CodeGen::isArrayVariable(const std::string& name) const {
+Type CodeGen::getValueType(const std::string& name) const {
     auto* s = lookupNearestSymbol(name);
-    return s && s->is_array;
+    return s ? s->value_type : Type{};
 }
 
 llvm::Value* CodeGen::loadVariable(const std::string& name, const SourceLocation& loc) {
@@ -110,9 +113,9 @@ llvm::Value* CodeGen::shareVariable(const std::string& name) {
 }
 
 void CodeGen::bindVariable(const std::string& name, llvm::Value* storage, llvm::Type* type,
-                           bool is_mutable, const SourceLocation& loc, bool is_array) {
+                           bool is_mutable, const SourceLocation& loc, const Type& value_type) {
     int scope_level = static_cast<int>(scopes.size()) - 1;
-    scopes.back()[name] = Symbol{name, storage, type, is_mutable, true, loc, scope_level, is_array};
+    scopes.back()[name] = Symbol{name, storage, type, is_mutable, true, loc, scope_level, value_type};
 }
 
 void CodeGen::exportVariable(const std::string& modulePath, const std::string& name,
@@ -132,19 +135,68 @@ void CodeGen::importVariable(const std::string& modulePath, const std::string& p
     if (it == exports.end()) {
         throw std::runtime_error("'" + publicName + "' is not exported by module '" + modulePath + "'");
     }
-    bindVariable(localName, it->second.storage, it->second.type, is_mutable, loc, it->second.is_array);
+    bindVariable(localName, it->second.storage, it->second.type, is_mutable, loc, it->second.value_type);
 }
 
-void CodeGen::enterScope() {
+void CodeGen::enterScope(bool is_function) {
     scopes.emplace_back();
+    ownedScopes.emplace_back();
+    ownedScopes.back().is_function = is_function;
 }
 
 void CodeGen::exitScope() {
-    if (!scopes.empty()) scopes.pop_back();
+    auto* block = builder->GetInsertBlock();
+    if (block && !block->getTerminator()) releaseAll(ownedScopes.back().references);
+    scopes.pop_back();
+    ownedScopes.pop_back();
     if (scopes.empty()) {
         // Ensure there is always at least one scope to avoid edge cases
         scopes.emplace_back();
+        ownedScopes.emplace_back();
     }
+}
+
+void CodeGen::exitModuleScope() {
+    auto& references = ownedScopes.back().references;
+    programOwned.insert(programOwned.end(), references.begin(), references.end());
+    references.clear();
+    exitScope();
+}
+
+void CodeGen::releaseProgram() {
+    releaseAll(ownedScopes.back().references);
+    ownedScopes.back().references.clear();
+    releaseAll(programOwned);
+    programOwned.clear();
+}
+
+void CodeGen::own(llvm::Value* value) { ownedScopes.back().references.push_back({value, false}); }
+
+void CodeGen::ownVariable(llvm::Value* storage) { ownedScopes.back().references.push_back({storage, true}); }
+
+void CodeGen::releaseFunction() {
+    for (size_t i = ownedScopes.size(); i-- > 0;) {
+        releaseAll(ownedScopes[i].references);
+        if (ownedScopes[i].is_function) break;
+    }
+}
+
+void CodeGen::releaseAll(const std::vector<Owned>& references) {
+    for (auto it = references.rbegin(); it != references.rend(); ++it) {
+        auto* value = it->is_storage ? builder->CreateLoad(builder->getPtrTy(), it->value, "owned") : it->value;
+        memory_runtime::release(*builder, value);
+    }
+}
+
+bool returnsOwned(const ExprAST& expr) {
+    if (dynamic_cast<const AssignmentExprAST*>(&expr) || dynamic_cast<const IndexAssignExprAST*>(&expr)) return false;
+    return expr.getType().isManaged();
+}
+
+// Releases the result of a statement that is only an expression
+static void discardResult(const ASTNode* stmt, llvm::Value* result) {
+    auto* expr = dynamic_cast<const ExprAST*>(stmt);
+    if (expr && returnsOwned(*expr)) memory_runtime::release(codeGenInstance->getBuilder(), result);
 }
 
 bool CodeGen::canReassign(const std::string& name) const {
@@ -310,7 +362,9 @@ llvm::Value* TypeCastExprAST::codegen() {
 
 llvm::Value* VariableExprAST::codegen() {
     llvm::Value* value = codeGenInstance->loadVariable(name, name_location);
-    if (codeGenInstance->isArrayVariable(name)) array_runtime::markShared(value);
+    const Type type = codeGenInstance->getValueType(name);
+    if (type.isArray()) array_runtime::markShared(value);
+    if (type.isManaged()) memory_runtime::retain(codeGenInstance->getBuilder(), value);
     return value;
 }
 
@@ -395,11 +449,14 @@ llvm::Value* AssignmentExprAST::codegen() {
     // Determine how to handle binding based on mutability and scope
     const bool isMutDecl = is_mutable_declaration;
     llvm::Value* target = nullptr;
+    const Type valueType = variable_type.value_or(Type{});
+    bool isNew = false;
     auto declare = [&] {
+        isNew = true;
         auto* type = variable_type ? codeGenInstance->toLLVMType(*variable_type) : val->getType();
         return codeGenInstance->declareVariable(
             varName, isMutDecl, SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, type,
-            variable_type && variable_type->isArray());
+            valueType);
     };
 
     if (isMutDecl) {
@@ -425,7 +482,13 @@ llvm::Value* AssignmentExprAST::codegen() {
 
     // Existing mutable variables keep their type; the value is promoted to it
     val = codeGenInstance->promoteTo(val, codeGenInstance->getVariableType(varName));
-    auto* store = codeGenInstance->getBuilder().CreateStore(val, target);
+    auto& builder = codeGenInstance->getBuilder();
+    // AIDEV-NOTE: the old value is read only now, because evaluating the new one may have changed the variable
+    llvm::Value* old = nullptr;
+    if (valueType.isManaged() && !isNew) old = builder.CreateLoad(val->getType(), target, "old");
+    auto* store = builder.CreateStore(val, target);
+    if (old) memory_runtime::release(builder, old);
+    if (valueType.isManaged() && isNew) codeGenInstance->ownVariable(target);
     if (isMutDecl) codeGenInstance->setInitStore(varName, store);
     return val;
 }
@@ -691,6 +754,7 @@ llvm::Value* BlockAST::codegen() {
     for (const auto& stmt : statements) {
         lastValue = stmt->codegen();
         if (!lastValue) return nullptr;
+        discardResult(stmt.get(), lastValue);
         // Stop emitting into this block if it was already terminated (e.g. by return)
         if (codeGenInstance->getBuilder().GetInsertBlock()->getTerminator()) {
             break;
@@ -722,6 +786,7 @@ llvm::Value* ProgramAST::codegen() {
     for (const auto& stmt : statements) {
         lastValue = stmt->codegen();
         if (!lastValue) return nullptr;
+        discardResult(stmt.get(), lastValue);
     }
 
     if (isModule) {
@@ -732,7 +797,9 @@ llvm::Value* ProgramAST::codegen() {
                 codeGenInstance->exportVariable(modulePath, sym.name, sym.publicName());
             }
         }
-        codeGenInstance->exitScope();
+        codeGenInstance->exitModuleScope();
+    } else {
+        codeGenInstance->releaseProgram();
     }
     return lastValue ? lastValue : llvm::ConstantFP::get(codeGenInstance->getContext(), llvm::APFloat(0.0));
 }

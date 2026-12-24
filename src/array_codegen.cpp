@@ -2,6 +2,7 @@
 #include "array_runtime.h"
 #include "codegen.h"
 #include "function_ast.h"
+#include "memory_runtime.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include <algorithm>
@@ -80,6 +81,7 @@ llvm::Value* ArrayLiteralAST::codegen() {
 llvm::Value* IndexExprAST::codegen() {
     auto* value = Path(this).read();
     if (element_type.isArray()) array_runtime::markShared(value);
+    if (element_type.isManaged()) memory_runtime::retain(getCodeGen().getBuilder(), value);
     return value;
 }
 
@@ -123,6 +125,8 @@ llvm::Value* ForStmtAST::codegen() {
 
     // AIDEV-NOTE: a variable or element is marked as shared here, so changes in the body go to a copy
     auto* array = iterable->codegen();
+    cg.enterScope();  // owns the array, so that a return in the body releases it too
+    if (returnsOwned(*iterable)) cg.own(array);
     auto* length = array_runtime::length(array);
 
     auto* function = builder.GetInsertBlock()->getParent();
@@ -141,9 +145,11 @@ llvm::Value* ForStmtAST::codegen() {
     auto* type = cg.toLLVMType(element_type);
     auto* element = builder.CreateLoad(type, array_runtime::uncheckedSlot(array, index), var_name);
     if (element_type.isArray()) array_runtime::markShared(element);
+    if (element_type.isManaged()) memory_runtime::retain(builder, element);
     cg.enterScope();
-    auto* variable = cg.declareVariable(var_name, /*is_mutable=*/false, var_location, type, element_type.isArray());
+    auto* variable = cg.declareVariable(var_name, /*is_mutable=*/false, var_location, type, element_type);
     builder.CreateStore(element, variable);
+    if (element_type.isManaged()) cg.ownVariable(variable);
     if (!body->codegen()) return nullptr;
     cg.exitScope();
 
@@ -155,5 +161,6 @@ llvm::Value* ForStmtAST::codegen() {
 
     function->insert(function->end(), afterBB);
     builder.SetInsertPoint(afterBB);
+    cg.exitScope();
     return llvm::ConstantFP::get(cg.getContext(), llvm::APFloat(0.0));
 }

@@ -25,7 +25,7 @@ private:
                 bool is_initialized;
                 SourceLocation declaration_site;
                 int scope_level;
-            bool is_array;             // ptr values do not tell arrays from strings and functions
+            Type value_type;           // ptr values do not tell arrays from strings and functions
 
                 Symbol() = default;
             Symbol(const std::string& n,
@@ -35,13 +35,26 @@ private:
                              bool init = true,
                              SourceLocation loc = {},
                              int scope = 0,
-                             bool array = false)
+                             Type valueType = {})
                 : name(n), storage(a), type(t), is_mutable(mut), is_initialized(init),
-                            declaration_site(loc), scope_level(scope), is_array(array) {}
+                            declaration_site(loc), scope_level(scope), value_type(std::move(valueType)) {}
         };
 
         // Stack of scopes (innermost at back)
         std::vector<std::map<std::string, Symbol>> scopes;
+    // References that the end of a scope releases (specs/memory.md), one entry per scope.
+    // AIDEV-NOTE: separate from the symbols, because a scope also has borrowed names, and names can be declared twice.
+    struct Owned {
+        llvm::Value* value;
+        bool is_storage;  // value is the address of the variable that holds the reference
+    };
+    struct OwnedScope {
+        std::vector<Owned> references;
+        bool is_function = false;
+    };
+    std::vector<OwnedScope> ownedScopes;
+    std::vector<Owned> programOwned;  // variables of modules that have ended
+    void releaseAll(const std::vector<Owned>& references);
     // Exported variables by module path and public name
     std::map<std::string, std::map<std::string, Symbol>> moduleExports;
     std::string sourceFileName;
@@ -59,8 +72,17 @@ public:
     llvm::IRBuilder<>& getBuilder() { return *builder; }
 
     // Scope management
-    void enterScope();
+    void enterScope(bool is_function = false);
+    // Also releases what the scope owns, unless the current block has already returned
     void exitScope();
+    // Ends the scope of a module. Its variables live until releaseProgram(), because other modules may use them.
+    void exitModuleScope();
+    void releaseProgram();
+    // Hands a reference over to the current scope: a value, or the variable at the address storage
+    void own(llvm::Value* value);
+    void ownVariable(llvm::Value* storage);
+    // For a return: releases what all scopes of the current function own, which stay open for the code after it
+    void releaseFunction();
 
     // Variable APIs (enhanced)
     // Back-compat: createVariable declares an immutable variable in the current scope
@@ -68,11 +90,13 @@ public:
     // Declare variable with explicit mutability and location; type defaults to double (Float)
     llvm::AllocaInst* declareVariable(const std::string& name, bool is_mutable,
                                       const SourceLocation& loc = SourceLocation{},
-                                      llvm::Type* type = nullptr, bool is_array = false);
+                                      llvm::Type* type = nullptr, const Type& value_type = {});
+    // AIDEV-NOTE: declaring does not make the scope the owner; call ownVariable() unless it is borrowed.
     // Lookup variable storage from innermost scope outward
     llvm::Value* getVariable(const std::string& name);
     llvm::Type* getVariableType(const std::string& name) const;
-    bool isArrayVariable(const std::string& name) const;
+    Type getValueType(const std::string& name) const;
+    bool isArrayVariable(const std::string& name) const { return getValueType(name).isArray(); }
     // Current value of a variable. AIDEV-NOTE: a caller that keeps an array it loads must mark it as shared.
     llvm::Value* loadVariable(const std::string& name, const SourceLocation& loc);
     // Remember the store that initializes a variable declared in the current scope
@@ -82,7 +106,7 @@ public:
     llvm::Value* shareVariable(const std::string& name);
     // Bind name in the current scope to storage that already exists (a captured heap slot)
     void bindVariable(const std::string& name, llvm::Value* storage, llvm::Type* type, bool is_mutable,
-                      const SourceLocation& loc, bool is_array);
+                      const SourceLocation& loc, const Type& value_type);
     // AIDEV-NOTE: an import is bound to the storage of the exported variable, so modules share its value.
     // The type checker validates names and mutability first; unknown names here are internal errors.
     void exportVariable(const std::string& modulePath, const std::string& name, const std::string& publicName);
@@ -135,3 +159,9 @@ public:
     void writeObjectFile(const std::string& filename);
     void setSourceFileName(const std::string& filename);
 };
+
+class ASTNode;
+class ExprAST;
+// AIDEV-NOTE: the only test for whether the result of expr.codegen() is a reference that the caller must store, pass on
+// or release. Assignments return a value that still belongs to the variable or element.
+bool returnsOwned(const ExprAST& expr);
