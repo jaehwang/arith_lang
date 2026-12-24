@@ -63,6 +63,7 @@ Expr setIndex(std::unique_ptr<IndexExprAST> target, Expr value) {
 Expr assignment(const char* name, Type type, Expr value, bool isMut) {
     auto a = std::make_unique<AssignmentExprAST>(name, std::move(value), isMut, AssignmentType::DECLARATION);
     a->setVariableType(std::move(type));
+    *a->inCellFlag() = isMut;  // the type checker does this only for variables that a capture or an export shares
     return a;
 }
 Expr mut(const char* name, Type type, Expr value) { return assignment(name, type, std::move(value), true); }

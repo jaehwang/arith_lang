@@ -93,38 +93,53 @@ llvm::Value* CodeGen::loadVariable(const std::string& name, const SourceLocation
     return builder->CreateLoad(s->type, s->storage, name);
 }
 
-void CodeGen::setInitStore(const std::string& name, llvm::Instruction* store) {
-    scopes.back().at(name).initStore = store;
+// Drop function of cells whose variable is itself a reference
+static llvm::Function* cellDrop(llvm::Module& module) {
+    if (auto* existing = module.getFunction("__drop_cell")) return existing;
+    auto* drop = memory_runtime::createDrop("__drop_cell");
+    llvm::IRBuilder<> b(llvm::BasicBlock::Create(module.getContext(), "entry", drop));
+    memory_runtime::release(b, b.CreateLoad(b.getPtrTy(), memory_runtime::payload(b, drop->getArg(0)), "value"));
+    b.CreateRetVoid();
+    return drop;
 }
 
-llvm::Value* CodeGen::shareVariable(const std::string& name) {
-    auto* sym = const_cast<Symbol*>(lookupNearestSymbol(name));
-    if (!sym) return nullptr;
-    auto* alloca = llvm::dyn_cast<llvm::AllocaInst>(sym->storage);
-    if (!alloca) return sym->storage; // already on the heap
-
-    llvm::IRBuilder<> declBuilder(sym->initStore ? sym->initStore : alloca->getNextNode());
-    auto* size = llvm::ConstantInt::get(llvm::Type::getInt64Ty(*context), 8);
-    auto* slot = declBuilder.CreateCall(getMallocDeclaration(), {size}, name + "_shared");
-    alloca->replaceAllUsesWith(slot);
-    alloca->eraseFromParent();
-    sym->storage = slot;
-    return slot;
+void CodeGen::defineVariable(const std::string& name, bool is_mutable, const SourceLocation& loc, llvm::Value* value,
+                             const Type& value_type, bool in_cell) {
+    if (in_cell) {
+        auto* drop = value_type.isManaged() ? cellDrop(*module) : nullptr;
+        auto* cell = memory_runtime::allocate(*builder, 8, drop, name + "_cell");
+        bindCell(name, cell, value->getType(), loc, value_type);
+        builder->CreateStore(value, scopes.back().at(name).storage);
+        own(cell);
+        return;
+    }
+    auto* alloca = declareVariable(name, is_mutable, loc, value->getType(), value_type);
+    builder->CreateStore(value, alloca);
+    if (value_type.isManaged()) ownVariable(alloca);
 }
 
-void CodeGen::bindVariable(const std::string& name, llvm::Value* storage, llvm::Type* type,
-                           bool is_mutable, const SourceLocation& loc, const Type& value_type) {
+llvm::Value* CodeGen::getCell(const std::string& name) const {
+    auto* sym = lookupNearestSymbol(name);
+    if (!sym || !sym->cell) throw std::runtime_error("shared variable '" + name + "' has no cell");
+    return sym->cell;
+}
+
+void CodeGen::bindCell(const std::string& name, llvm::Value* cell, llvm::Type* type, const SourceLocation& loc,
+                       const Type& value_type) {
+    auto* storage = memory_runtime::payload(*builder, cell);
+    storage->setName(name + "_var");
     int scope_level = static_cast<int>(scopes.size()) - 1;
-    scopes.back()[name] = Symbol{name, storage, type, is_mutable, true, loc, scope_level, value_type};
+    Symbol symbol{name, storage, type, /*is_mutable=*/true, true, loc, scope_level, value_type};
+    symbol.cell = cell;
+    scopes.back()[name] = symbol;
 }
 
 void CodeGen::exportVariable(const std::string& modulePath, const std::string& name,
                              const std::string& publicName) {
-    // A mut() capture in an importing module must not replace the storage recorded here,
-    // so mutable variables move to the heap first
-    if (isNearestSymbolMutable(name)) shareVariable(name);
     auto* sym = lookupNearestSymbol(name);
     if (!sym) throw std::runtime_error("exported variable '" + name + "' has no storage");
+    // An importing module may capture a mutable variable with mut()
+    if (sym->is_mutable) getCell(name);
     moduleExports[modulePath][publicName] = *sym;
 }
 
@@ -135,7 +150,13 @@ void CodeGen::importVariable(const std::string& modulePath, const std::string& p
     if (it == exports.end()) {
         throw std::runtime_error("'" + publicName + "' is not exported by module '" + modulePath + "'");
     }
-    bindVariable(localName, it->second.storage, it->second.type, is_mutable, loc, it->second.value_type);
+    // Borrowed: the exporting module owns the variable
+    Symbol symbol = it->second;
+    symbol.name = localName;
+    symbol.is_mutable = is_mutable;
+    symbol.declaration_site = loc;
+    symbol.scope_level = static_cast<int>(scopes.size()) - 1;
+    scopes.back()[localName] = symbol;
 }
 
 void CodeGen::enterScope(bool is_function) {
@@ -429,7 +450,7 @@ llvm::Value* BinaryExprAST::codegen() {
 llvm::Value* AssignmentExprAST::codegen() {
     // Detect self-referential function literal (recursive function):
     // if the RHS is a fn literal that references the LHS variable in its body,
-    // set pendingSelfRefVar so FunctionLiteralAST::codegen() can build a self-bundle.
+    // set pendingSelfRefVar so FunctionLiteralAST::codegen() binds the name to the closure that was called.
     bool isSelfRef = false;
     if (!is_mutable_declaration) {
         if (auto* fnLit = dynamic_cast<FunctionLiteralAST*>(value.get())) {
@@ -446,50 +467,25 @@ llvm::Value* AssignmentExprAST::codegen() {
 
     if (!val) return nullptr;
 
-    // Determine how to handle binding based on mutability and scope
-    const bool isMutDecl = is_mutable_declaration;
-    llvm::Value* target = nullptr;
+    // Without 'mut', the nearest mutable variable is assigned. Anything else is a new variable in the current scope.
+    auto& cg = *codeGenInstance;
     const Type valueType = variable_type.value_or(Type{});
-    bool isNew = false;
-    auto declare = [&] {
-        isNew = true;
-        auto* type = variable_type ? codeGenInstance->toLLVMType(*variable_type) : val->getType();
-        return codeGenInstance->declareVariable(
-            varName, isMutDecl, SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, type,
-            valueType);
-    };
-
-    if (isMutDecl) {
-        // Explicit mutable declaration: always create a new alloca in current scope
-        target = declare();
-    } else {
-        // No 'mut'
-        if (codeGenInstance->hasCurrentSymbol(varName) && codeGenInstance->isCurrentSymbolMutable(varName)) {
-            // Mutation of existing mutable variable in current scope
-            target = codeGenInstance->getCurrentAlloca(varName);
-        } else if (codeGenInstance->hasCurrentSymbol(varName)) {
-            // Shadowing: new immutable binding (redeclare in current scope)
-            target = declare();
-        } else {
-            // Not present in current scope. If outer mutable exists, mutate it; otherwise, shadow with new immutable.
-            if (codeGenInstance->hasNearestSymbol(varName) && codeGenInstance->isNearestSymbolMutable(varName)) {
-                target = codeGenInstance->getNearestAlloca(varName);
-            } else {
-                target = declare();
-            }
-        }
+    const bool isNew = is_mutable_declaration || !cg.isNearestSymbolMutable(varName);
+    if (isNew) {
+        if (variable_type) val = cg.promoteTo(val, cg.toLLVMType(*variable_type));
+        cg.defineVariable(varName, is_mutable_declaration, SourceLocation{cg.getModule().getSourceFileName(), 1, 1},
+                          val, valueType, in_cell);
+        return val;
     }
 
     // Existing mutable variables keep their type; the value is promoted to it
-    val = codeGenInstance->promoteTo(val, codeGenInstance->getVariableType(varName));
-    auto& builder = codeGenInstance->getBuilder();
+    val = cg.promoteTo(val, cg.getVariableType(varName));
+    auto& builder = cg.getBuilder();
+    auto* target = cg.getVariable(varName);
     // AIDEV-NOTE: the old value is read only now, because evaluating the new one may have changed the variable
-    llvm::Value* old = nullptr;
-    if (valueType.isManaged() && !isNew) old = builder.CreateLoad(val->getType(), target, "old");
-    auto* store = builder.CreateStore(val, target);
+    llvm::Value* old = valueType.isManaged() ? builder.CreateLoad(val->getType(), target, "old") : nullptr;
+    builder.CreateStore(val, target);
     if (old) memory_runtime::release(builder, old);
-    if (valueType.isManaged() && isNew) codeGenInstance->ownVariable(target);
-    if (isMutDecl) codeGenInstance->setInitStore(varName, store);
     return val;
 }
 
