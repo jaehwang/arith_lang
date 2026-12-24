@@ -1,6 +1,5 @@
 #include "function_ast.h"
 #include "array_ast.h"
-#include "array_runtime.h"
 #include "codegen.h"
 #include "memory_runtime.h"
 #include "llvm/IR/Function.h"
@@ -171,7 +170,6 @@ llvm::Value* FunctionLiteralAST::codegen() {
             cg.getVariableType(varName), cg.getVariable(varName), varName + "_snap");
         capturedValues.push_back(val);
         capturedValueTypes.push_back(cg.getValueType(varName));
-        if (capturedValueTypes.back().isArray()) array_runtime::markShared(val);
         if (capturedValueTypes.back().isManaged()) memory_runtime::retain(cg.getBuilder(), val);
     }
 
@@ -220,7 +218,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
                 auto* alloca = cg.declareVariable(params[i].name, params[i].is_mutable, params[i].location,
                                                   arg.getType(), signature.params[i]);
                 cg.setInitStore(params[i].name, cg.getBuilder().CreateStore(&arg, alloca));
-                if (signature.params[i].isManaged()) cg.ownVariable(alloca);
+                if (signature.params[i].isManaged() && !params[i].in_cell) cg.ownVariable(alloca);
                 ++i;
             }
         }
@@ -304,7 +302,6 @@ llvm::Value* FunctionLiteralAST::codegen() {
         if (bodyExpr) bodyVal = bodyExpr->codegen();
         // The variable or element that was assigned and the caller now hold the same array
         const bool isAssignment = dynamic_cast<AssignmentExprAST*>(bodyExpr) || dynamic_cast<IndexAssignExprAST*>(bodyExpr);
-        if (bodyVal && isAssignment && signature.result->isArray()) array_runtime::markShared(bodyVal);
         if (bodyVal && isAssignment && signature.result->isManaged()) memory_runtime::retain(cg.getBuilder(), bodyVal);
     } else {
         // Block-style: statements generate code; ReturnStmtAST emits ret directly
