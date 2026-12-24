@@ -74,6 +74,13 @@ run_test() {
     local expected=$(get_expected_result "$k_file")
     local expected_error=$(get_expected_runtime_error "$k_file")
     
+    # 메시지를 빠뜨린 실행 오류 테스트가 SKIP이나 일반 테스트로 처리되지 않게 한다
+    if grep -q "^// EXPECTED_RUNTIME_ERROR:[[:space:]]*$" "$k_file"; then
+        echo -e "${RED}FAIL${NC} (EXPECTED_RUNTIME_ERROR has no message)"
+        echo FAIL > "$result_file"
+        return
+    fi
+    
     if [ -z "$expected" ] && [ -z "$expected_error" ]; then
         echo -e "${BLUE}SKIP${NC} (no EXPECTED comment)"
         return
