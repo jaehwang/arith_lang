@@ -50,6 +50,18 @@ herdr agent prompt dev1 "요청 내용" --wait --timeout 600000
 - 상대가 `blocked`이면 대신 답하지 말고 사용자에게 알립니다.
 - 시간이 초과되면 다시 보내기 전에 `herdr agent get`과 `herdr agent read`로 상태를 확인합니다.
 
+## 현재 작업 표시
+
+리더는 작업을 맡기기 직전에 그 에이전트의 패널에 작업 이름을 붙이고, 보고를 받으면 지웁니다. 실패하거나 시간이 초과되어 작업을
+멈춘 때도 지웁니다. 리더 자신이 오래 걸리는 작업을 할 때도 같습니다. 이름은 한글 8자 안팎으로 짓습니다. 더 길면 잘립니다.
+
+```bash
+herdr pane report-metadata <pane_id> --source arith:task --token task="배열 해제 구현"
+herdr pane report-metadata <pane_id> --source arith:task --clear-token task
+```
+
+`<pane_id>`는 `herdr agent list`에서 찾습니다. 이름은 Herdr 설정의 `$task` 자리에 나타나며, 상태(working 등)는 Herdr가 표시합니다.
+
 ## 패널이 없을 때
 
 사용자가 요청하면 리더가 만듭니다.
