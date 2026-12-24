@@ -1,5 +1,6 @@
 #include "parser.h"
 #include "function_ast.h"
+#include "array_ast.h"
 #include <stdexcept>
 #include <utility>
 
@@ -50,7 +51,7 @@ void Parser::report(const ParseError& e) {
 // Keywords that can only appear at the start of a statement
 bool Parser::isStatementKeyword() const {
     switch (currentToken.type) {
-        case TOK_PRINT: case TOK_IF: case TOK_WHILE: case TOK_RETURN: case TOK_IMPORT: case TOK_EXPORT:
+        case TOK_PRINT: case TOK_IF: case TOK_WHILE: case TOK_FOR: case TOK_RETURN: case TOK_IMPORT: case TOK_EXPORT:
             return true;
         case TOK_MUT:  // also used in parameter lists and capture clauses
             return currentToken.range.start.line > previousToken.range.end.line;
@@ -81,7 +82,7 @@ void Parser::synchronize(size_t statementStart) {
             // After a skipped body, only these continue the statement
             if (--depth == 0 && currentToken.type != TOK_SEMICOLON && currentToken.type != TOK_ELSE &&
                 currentToken.type != TOK_COMMA && currentToken.type != TOK_RPAREN && currentToken.type != TOK_FROM &&
-                currentToken.type != TOK_LBRACE) return;
+                currentToken.type != TOK_RBRACKET && currentToken.type != TOK_LBRACE) return;
         } else if (skipped == TOK_SEMICOLON && depth == 0) {
             return;
         }
@@ -205,8 +206,8 @@ std::unique_ptr<ExprAST> Parser::parsePostfixExpr() {
     auto expr = parsePrimary();
     if (!expr) return nullptr;
 
-    while (currentToken.type == TOK_LPAREN) {
-        expr = parseFunctionCall(std::move(expr));
+    while (currentToken.type == TOK_LPAREN || currentToken.type == TOK_LBRACKET) {
+        expr = currentToken.type == TOK_LPAREN ? parseFunctionCall(std::move(expr)) : parseIndex(std::move(expr));
         if (!expr) return nullptr;
     }
 
@@ -238,6 +239,39 @@ std::unique_ptr<ExprAST> Parser::parseFunctionCall(std::unique_ptr<ExprAST> call
     return std::make_unique<FunctionCallAST>(std::move(callee), std::move(args), callLoc);
 }
 
+std::unique_ptr<ExprAST> Parser::parseIndex(std::unique_ptr<ExprAST> array) {
+    SourceLocation loc = currentToken.range.start;
+    getNextToken(); // consume '['
+    auto index = parseExpression();
+    if (!index) return nullptr;
+    if (currentToken.type != TOK_RBRACKET)
+        errorHere("Expected ']' after index");
+    getNextToken(); // consume ']'
+    return std::make_unique<IndexExprAST>(std::move(array), std::move(index), loc);
+}
+
+std::unique_ptr<ExprAST> Parser::parseArrayLiteral() {
+    SourceLocation loc = currentToken.range.start;
+    getNextToken(); // consume '['
+
+    std::vector<std::unique_ptr<ExprAST>> elements;
+    while (currentToken.type != TOK_RBRACKET) {
+        auto element = parseExpression();
+        if (!element) return nullptr;
+        elements.push_back(std::move(element));
+
+        if (currentToken.type == TOK_COMMA) {
+            getNextToken(); // consume ','
+            if (currentToken.type == TOK_RBRACKET)
+                errorHere("Trailing comma in array literal");
+        } else if (currentToken.type != TOK_RBRACKET) {
+            errorHere("Expected ',' or ']' in array literal");
+        }
+    }
+    getNextToken(); // consume ']'
+    return std::make_unique<ArrayLiteralAST>(std::move(elements), loc);
+}
+
 std::unique_ptr<ExprAST> Parser::parseUnaryExpr() {
     if (currentToken.type == TOK_MINUS) {
         char op = '-';
@@ -251,7 +285,7 @@ std::unique_ptr<ExprAST> Parser::parseUnaryExpr() {
     return parsePostfixExpr();
 }
 
-// type ::= "int" | "float" | "bool" | "string" | "fn" "(" types? ")" "->" type
+// type ::= "int" | "float" | "bool" | "string" | "fn" "(" types? ")" "->" type | "[" type "]"
 Type Parser::parseType() {
     if (currentToken.type == TOK_IDENTIFIER) {
         const std::string name = currentToken.value;
@@ -260,9 +294,18 @@ Type Parser::parseType() {
         else if (name == "float") type = TypeKind::Float;
         else if (name == "bool") type = TypeKind::Bool;
         else if (name == "string") type = TypeKind::String;
-        else errorHere("unknown type '" + name + "'\nhelp: use int, float, bool, string or fn(...) -> ...");
+        else errorHere("unknown type '" + name + "'\nhelp: use int, float, bool, string, fn(...) -> ... or [...]");
         getNextToken(); // consume type name
         return type;
+    }
+
+    if (currentToken.type == TOK_LBRACKET) {
+        getNextToken(); // consume '['
+        Type element = parseType();
+        if (currentToken.type != TOK_RBRACKET)
+            errorHere("Expected ']' after element type");
+        getNextToken(); // consume ']'
+        return Type::array(std::move(element));
     }
 
     if (currentToken.type != TOK_FN)
@@ -451,6 +494,8 @@ std::unique_ptr<ExprAST> Parser::parsePrimary() {
             return parseUnaryExpr();
         case TOK_FN:
             return parseFunctionLiteral();
+        case TOK_LBRACKET:
+            return parseArrayLiteral();
         default:
             errorHere("Unknown token when expecting an expression");
     }
@@ -480,6 +525,12 @@ std::unique_ptr<ExprAST> Parser::parseBinOpRHS(int exprPrec, std::unique_ptr<Exp
     }
 }
 
+// The variable in 'a[i][j]', or nullptr if the array is not a variable
+static VariableExprAST* indexedVariable(ExprAST* expr) {
+    while (auto* index = dynamic_cast<IndexExprAST*>(expr)) expr = index->getArray();
+    return dynamic_cast<VariableExprAST*>(expr);
+}
+
 // Parses an assignment or an expression. Only a statement and the body of a '=>' function may be an
 // assignment; every other place uses parseExpression().
 std::unique_ptr<ExprAST> Parser::parseAssignment() {
@@ -488,6 +539,16 @@ std::unique_ptr<ExprAST> Parser::parseAssignment() {
     
     // Check if this is an assignment
     if (currentToken.type == TOK_ASSIGN) {
+        auto* element = dynamic_cast<IndexExprAST*>(lhs.get());
+        if (auto* array = element ? indexedVariable(element) : nullptr) {
+            SourceLocation nameLoc = array->getNameLocation();
+            getNextToken(); // consume '='
+            auto value = parseExpression();
+            if (!value) return nullptr;
+            lhs.release();
+            return std::make_unique<IndexAssignExprAST>(std::unique_ptr<IndexExprAST>(element), std::move(value), nameLoc);
+        }
+
         // lhs must be a variable for assignment
         auto* varExpr = dynamic_cast<VariableExprAST*>(lhs.get());
         if (!varExpr) {
@@ -529,10 +590,12 @@ std::unique_ptr<ASTNode> Parser::parseStatement() {
             return parseIfStatement();
         case TOK_WHILE:
             return parseWhileStatement();
+        case TOK_FOR:
+            return parseForStatement();
         case TOK_RETURN:
             return parseReturnStatement();
         case TOK_MUT: {
-            // Handle mutable variable declaration: mut x = value;
+            // Handle mutable variable declaration: mut x = value; or mut x: type = value;
             getNextToken(); // consume 'mut'
             
             if (currentToken.type != TOK_IDENTIFIER) {
@@ -542,6 +605,12 @@ std::unique_ptr<ASTNode> Parser::parseStatement() {
             std::string varName = currentToken.value;
             SourceLocation nameLoc = currentToken.range.start;
             getNextToken(); // consume identifier
+            
+            std::optional<Type> declaredType;
+            if (currentToken.type == TOK_COLON) {
+                getNextToken(); // consume ':'
+                declaredType = parseType();
+            }
             
             if (currentToken.type != TOK_ASSIGN) {
                 errorHere("Expected '=' after variable name in mutable declaration");
@@ -554,11 +623,18 @@ std::unique_ptr<ASTNode> Parser::parseStatement() {
             // Semicolon is required
             expectSemicolon("Expected ';' after mutable variable declaration");
             
-            return std::make_unique<AssignmentExprAST>(varName, std::move(value), true, AssignmentType::DECLARATION, nameLoc);
+            auto declaration = std::make_unique<AssignmentExprAST>(varName, std::move(value), true,
+                                                                   AssignmentType::DECLARATION, nameLoc);
+            if (declaredType) declaration->setDeclaredType(std::move(*declaredType));
+            return declaration;
         }
         default: {
             auto expr = parseAssignment();
             if (!expr) return nullptr;
+            
+            if (currentToken.type == TOK_COLON && dynamic_cast<VariableExprAST*>(expr.get())) {
+                errorHere("only 'mut' declarations can have a type\nhelp: remove the type, or declare the variable with 'mut'");
+            }
             
             // Semicolon is required for expression statements
             expectSemicolon("Expected ';' after expression statement");
@@ -651,6 +727,49 @@ std::unique_ptr<ASTNode> Parser::parseWhileStatement() {
     
     return std::make_unique<WhileStmtAST>(std::move(condition), 
                                           std::move(body), whileLoc);
+}
+
+std::unique_ptr<ASTNode> Parser::parseForStatement() {
+    SourceLocation forLoc = currentToken.range.start;
+    getNextToken(); // consume 'for'
+    
+    if (currentToken.type != TOK_LPAREN)
+        errorHere("Expected '(' after 'for'");
+    getNextToken(); // consume '('
+    
+    if (currentToken.type != TOK_IDENTIFIER)
+        errorHere("Expected variable name after 'for ('");
+    std::string varName = currentToken.value;
+    SourceLocation varLoc = currentToken.range.start;
+    getNextToken(); // consume identifier
+    
+    if (currentToken.type == TOK_ASSIGN) {
+        // 'for (i = 0; i < n; ...) { ... }': the ';' in the header do not end the statement, so skip up to its ')'
+        SourceLocation loc = currentToken.range.start;
+        int depth = 1;
+        while (depth > 0 && currentToken.type != TOK_LBRACE && currentToken.type != TOK_RBRACE &&
+               currentToken.type != TOK_EOF && !isStatementKeyword()) {
+            if (currentToken.type == TOK_LPAREN) ++depth;
+            if (currentToken.type == TOK_RPAREN) --depth;
+            getNextToken();
+        }
+        throw ParseError("Expected 'in' after loop variable\nhelp: 'for' runs over an array: 'for (x in a) { ... }'", loc);
+    }
+    if (currentToken.type != TOK_IN)
+        errorHere("Expected 'in' after loop variable");
+    getNextToken(); // consume 'in'
+    
+    auto iterable = parseExpression();
+    if (!iterable) return nullptr;
+    
+    if (currentToken.type != TOK_RPAREN)
+        errorHere("Expected ')' after the array of 'for'");
+    getNextToken(); // consume ')'
+    
+    auto body = parseBlock();
+    if (!body) return nullptr;
+    
+    return std::make_unique<ForStmtAST>(std::move(varName), varLoc, std::move(iterable), std::move(body), forLoc);
 }
 
 // beforeElse: the block is the 'then' branch of an if statement

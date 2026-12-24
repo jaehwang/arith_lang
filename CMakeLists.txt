@@ -111,6 +111,11 @@ target_compile_definitions(test_array_codegen PRIVATE LLI_EXECUTABLE="${LLI_EXEC
 target_link_libraries(test_array_codegen arith_core ${llvm_libs} gtest_main)
 add_test(NAME ArrayCodeGenTests COMMAND test_array_codegen)
 
+# Array syntax, type rules and capture analysis
+add_executable(test_array_types tests/test_array_types.cpp)
+target_link_libraries(test_array_types arith_core ${llvm_libs} gtest_main)
+add_test(NAME ArrayTypeTests COMMAND test_array_types)
+
 # Module tests
 add_executable(test_modules tests/test_modules.cpp)
 target_link_libraries(test_modules arith_core ${llvm_libs} gtest_main)

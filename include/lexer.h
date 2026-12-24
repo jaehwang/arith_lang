@@ -36,6 +36,8 @@ enum TokenType {
     TOK_RBRACE = '}',
     TOK_COMMA = ',',
     TOK_COLON = ':',
+    TOK_LBRACKET = '[',
+    TOK_RBRACKET = ']',
     TOK_GT = '>',
     TOK_LT = '<',
     TOK_GTE = -9,
@@ -55,7 +57,9 @@ enum TokenType {
     TOK_TRUE = -23,
     TOK_FALSE = -24,
     TOK_RETURN_TYPE = -25,  // '->'
-    TOK_ERROR = -26  // made by the parser where the lexer throws
+    TOK_ERROR = -26,  // made by the parser where the lexer throws
+    TOK_FOR = -27,
+    TOK_IN = -28
 };
 
 struct Token {
