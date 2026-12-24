@@ -262,7 +262,14 @@ llvm::Value* FunctionCallAST::codegen() {
     auto& cg = getCodeGen();
     auto& builder = cg.getBuilder();
 
-    llvm::Value* closure = callee->codegen();
+    // AIDEV-NOTE: the function may replace the variable that holds the closure, so the call normally keeps a reference.
+    // A constant variable holds it until after the call, so the closure is borrowed. This is not only faster: a release
+    // after the call needs stack space in every frame and would reduce the depth of recursion.
+    auto* variable = dynamic_cast<VariableExprAST*>(callee.get());
+    const bool isBorrowed = variable && cg.isConstant(variable->getName());
+
+    llvm::Value* closure = isBorrowed ? cg.loadVariable(variable->getName(), variable->getNameLocation())
+                                      : callee->codegen();
     if (!closure) return nullptr;
     if (!closure->getType()->isPointerTy()) {
         throw std::runtime_error("called value is not a function");
@@ -280,10 +287,9 @@ llvm::Value* FunctionCallAST::codegen() {
     }
     argValues.push_back(closure);
 
-    // The function releases its arguments. It may also replace the variable that held the closure, so this
-    // reference keeps the closure alive until the call returns.
+    // The function releases its arguments
     auto* result = builder.CreateCall(funcType, code, argValues, "calltmp");
-    if (returnsOwned(*callee)) memory_runtime::release(builder, closure);
+    if (!isBorrowed && returnsOwned(*callee)) memory_runtime::release(builder, closure);
     return result;
 }
 

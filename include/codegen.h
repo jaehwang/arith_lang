@@ -106,6 +106,9 @@ public:
                         const Type& value_type, bool in_cell);
     // Cell of a variable. Throws if it has none: the type checker did not mark the declaration (isInCell()).
     llvm::Value* getCell(const std::string& name) const;
+    // True if the variable keeps its value until its scope ends. A variable in a cell does not, even if its name is
+    // read-only here: the module that exports it can change it.
+    bool isConstant(const std::string& name) const;
     // Bind name in the current scope to a borrowed cell (a mut() capture)
     void bindCell(const std::string& name, llvm::Value* cell, llvm::Type* type, const SourceLocation& loc,
                   const Type& value_type);

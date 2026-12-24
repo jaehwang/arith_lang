@@ -124,6 +124,11 @@ llvm::Value* CodeGen::getCell(const std::string& name) const {
     return sym->cell;
 }
 
+bool CodeGen::isConstant(const std::string& name) const {
+    auto* sym = lookupNearestSymbol(name);
+    return sym && !sym->is_mutable && !sym->cell;
+}
+
 void CodeGen::bindCell(const std::string& name, llvm::Value* cell, llvm::Type* type, const SourceLocation& loc,
                        const Type& value_type) {
     auto* storage = memory_runtime::payload(*builder, cell);

@@ -127,6 +127,14 @@ TEST(MemoryRuntime, ReleasesAChainWithoutRecursion) {
     }), "end\nexit 0");
 }
 
+// AIDEV-NOTE: not a .k test, because memory_test.sh needs larger stack frames than lli for the same program
+TEST(MemoryCalls, ConstantFunctionNeedsNoStackForItsReference) {
+    EXPECT_EQ(run([](llvm::IRBuilder<>&) {
+        check("d = fn(n: int) -> int { if (n == 0) { return 0; } else { return 1 + d(n - 1); } };\n"
+              "print d(180000);\n")->codegen();
+    }), "180000\nexit 0");
+}
+
 TEST(MemoryTypes, ExpressionsKnowTheirType) {
     auto program = check("a = [[1], [2]];\nf = fn(n: int) => n;\nf(1);\na[0];\nlen(a);\n"
                          "r = fn(n: int) -> int { return r(n); };\n");
