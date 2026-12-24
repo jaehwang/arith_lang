@@ -37,6 +37,7 @@ add_library(arith_core STATIC
     src/parse_error_reporting.cpp
     src/function_codegen.cpp
     src/array_codegen.cpp
+    src/array_runtime.cpp
     src/module_resolver.cpp
 )
 target_include_directories(arith_core PUBLIC include)
@@ -102,6 +103,13 @@ add_test(NAME FunctionParserTests COMMAND test_function_parser)
 add_executable(test_types tests/test_types.cpp)
 target_link_libraries(test_types arith_core ${llvm_libs} gtest_main)
 add_test(NAME TypeTests COMMAND test_types)
+
+# Array code generation: runs the generated IR with lli
+find_program(LLI_EXECUTABLE lli HINTS ${LLVM_TOOLS_BINARY_DIR} REQUIRED)
+add_executable(test_array_codegen tests/test_array_codegen.cpp)
+target_compile_definitions(test_array_codegen PRIVATE LLI_EXECUTABLE="${LLI_EXECUTABLE}")
+target_link_libraries(test_array_codegen arith_core ${llvm_libs} gtest_main)
+add_test(NAME ArrayCodeGenTests COMMAND test_array_codegen)
 
 # Module tests
 add_executable(test_modules tests/test_modules.cpp)
