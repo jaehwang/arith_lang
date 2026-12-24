@@ -53,7 +53,9 @@ Every object starts with `{count, drop}`: the number of references, and a functi
    Nothing is released where the code cannot be reached because it already returned.
 8. `return` evaluates its value, then releases what all scopes of the function own.
 9. A call passes its arguments to the function, which owns them like its other variables. The caller owns the
-   closure until the call returns, because the function may replace the variable that held it.
+   closure until the call returns, because the function may replace the variable that held it. If the called expression
+   is a variable that is neither `mut` nor in a cell, the closure is borrowed instead: the variable holds it until its
+   scope ends. A read-only import of a `mut` variable is in a cell, because its module can change it.
 10. A closure owns the values and cells it captured. In the function these names are borrowed, and so is the name of a
     recursive function, which refers to the closure that was called. An imported name is borrowed from its module.
     Borrowed only means that the scope does not release it: reading and assigning follow the rules above.

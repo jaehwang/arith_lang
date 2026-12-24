@@ -18,9 +18,9 @@ private:
         // Enhanced symbol representation with mutability & scope tracking
         struct Symbol {
                 std::string name;
-            llvm::Value* storage;      // stack alloca, or heap slot once shared with a closure
+            llvm::Value* storage;      // address of the value: a stack alloca, or the payload of cell
             llvm::Type* type;          // type of the stored value
-            llvm::Instruction* initStore = nullptr; // store that initializes the declaration
+            llvm::Value* cell = nullptr; // object that holds the variable if closures or modules share it
                 bool is_mutable;
                 bool is_initialized;
                 SourceLocation declaration_site;
@@ -61,7 +61,7 @@ private:
 
     // AIDEV-NOTE: Self-referential function support — set to the variable name being assigned
     // to when generating a recursive function literal. FunctionLiteralAST::codegen() reads
-    // this to reconstruct the closure self-bundle inside the inner function body.
+    // this to bind the name to the closure argument inside the function body.
     std::string pendingSelfRefVar;
 
 public:
@@ -99,14 +99,19 @@ public:
     bool isArrayVariable(const std::string& name) const { return getValueType(name).isArray(); }
     // Current value of a variable. AIDEV-NOTE: a caller that keeps an object it loads must retain it.
     llvm::Value* loadVariable(const std::string& name, const SourceLocation& loc);
-    // Remember the store that initializes a variable declared in the current scope
-    void setInitStore(const std::string& name, llvm::Instruction* store);
-    // AIDEV-NOTE: moves a mutable variable to the heap so a closure can outlive its frame. The slot
-    // is allocated where the variable is declared, so each loop iteration gets its own.
-    llvm::Value* shareVariable(const std::string& name);
-    // Bind name in the current scope to storage that already exists (a captured heap slot)
-    void bindVariable(const std::string& name, llvm::Value* storage, llvm::Type* type, bool is_mutable,
-                      const SourceLocation& loc, const Type& value_type);
+    // Declares a new variable in the current scope and initializes it with value, a reference that the scope then owns
+    // if value_type is managed. AIDEV-NOTE: a variable in a cell can outlive its frame. The cell is allocated where the
+    // variable is declared, so each loop iteration gets its own.
+    void defineVariable(const std::string& name, bool is_mutable, const SourceLocation& loc, llvm::Value* value,
+                        const Type& value_type, bool in_cell);
+    // Cell of a variable. Throws if it has none: the type checker did not mark the declaration (isInCell()).
+    llvm::Value* getCell(const std::string& name) const;
+    // True if the variable keeps its value until its scope ends. A variable in a cell does not, even if its name is
+    // read-only here: the module that exports it can change it.
+    bool isConstant(const std::string& name) const;
+    // Bind name in the current scope to a borrowed cell (a mut() capture)
+    void bindCell(const std::string& name, llvm::Value* cell, llvm::Type* type, const SourceLocation& loc,
+                  const Type& value_type);
     // AIDEV-NOTE: an import is bound to the storage of the exported variable, so modules share its value.
     // The type checker validates names and mutability first; unknown names here are internal errors.
     void exportVariable(const std::string& modulePath, const std::string& name, const std::string& publicName);
@@ -147,7 +152,7 @@ public:
     // Implicit conversion to a variable's type: widening only (Bool -> Int -> Float)
     llvm::Value* promoteTo(llvm::Value* v, llvm::Type* target);
     llvm::Type* toLLVMType(const Type& type);
-    // LLVM type of the code behind a function value: the parameters followed by the env pointer
+    // LLVM type of the code behind a function value: the parameters followed by the closure
     llvm::FunctionType* toLLVMFunctionType(const Type& signature);
     
     // Self-referential function support (for recursive functions)

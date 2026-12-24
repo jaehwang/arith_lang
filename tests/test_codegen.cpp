@@ -319,7 +319,7 @@ std::unique_ptr<ExprAST> Bin(int op, std::unique_ptr<ExprAST> l, std::unique_ptr
 std::unique_ptr<ExprAST> Cast(CastTarget t, std::unique_ptr<ExprAST> e) {
     return std::make_unique<TypeCastExprAST>(t, std::move(e));
 }
-std::unique_ptr<ExprAST> Assign(const std::string& n, std::unique_ptr<ExprAST> v, bool mut = false) {
+std::unique_ptr<AssignmentExprAST> Assign(const std::string& n, std::unique_ptr<ExprAST> v, bool mut = false) {
     return std::make_unique<AssignmentExprAST>(n, std::move(v), mut, AssignmentType::DECLARATION);
 }
 } // namespace
@@ -448,7 +448,9 @@ TEST_F(TypedCodeGenTest, PrintStringVariableHasNoNewline) {
 }
 
 TEST_F(TypedCodeGenTest, ClosureCapturesKeepType) {
-    Assign("n", I(1), true)->codegen();
+    auto n = Assign("n", I(1), true);
+    *n->inCellFlag() = true;  // the type checker does this for a variable that is captured with mut()
+    n->codegen();
     Assign("k", B(true))->codegen();
     // fn() mut(n) { n = n + 1; return k; }
     std::vector<std::unique_ptr<ASTNode>> body;
@@ -459,10 +461,44 @@ TEST_F(TypedCodeGenTest, ClosureCapturesKeepType) {
     FunctionLiteralAST fn({}, std::move(caps), std::make_unique<BlockAST>(std::move(body)), false, SourceLocation{});
     ASSERT_NE(fn.codegen(), nullptr);
     std::string ir = finish();
-    // n is one shared heap slot: written by its declaration, read directly by the closure
-    EXPECT_NE(ir.find("store i64 1, ptr %n_shared"), std::string::npos);
-    EXPECT_NE(ir.find("%n = load i64, ptr %n_heap_ptr"), std::string::npos);
+    // n is in one cell: written by its declaration, read directly by the closure
+    EXPECT_NE(ir.find("store i64 1, ptr %n_var"), std::string::npos);
+    EXPECT_NE(ir.find("%n = load i64, ptr %n_var"), std::string::npos);
     EXPECT_NE(ir.find("%k_cap = load i1"), std::string::npos);
+    // The closure releases the cell, and only that
+    const auto drop = ir.find("define internal void @__drop__fn_");
+    ASSERT_NE(drop, std::string::npos);
+    const std::string body_ir = ir.substr(drop, ir.find("}", drop) - drop);
+    EXPECT_NE(body_ir.find("call void @__release(ptr %n)"), std::string::npos);
+    EXPECT_EQ(body_ir.find("%k"), std::string::npos);
+}
+
+TEST_F(TypedCodeGenTest, MutCaptureNeedsACell) {
+    Assign("n", I(1), true)->codegen();
+    std::vector<CapturedVariable> caps(1);
+    caps[0].name = "n";
+    FunctionLiteralAST fn({}, std::move(caps), Var("n"), true, SourceLocation{});
+    EXPECT_THROW(fn.codegen(), std::runtime_error);
+    finish();
+}
+
+TEST_F(TypedCodeGenTest, RecursiveFunctionDoesNotAllocate) {
+    // f = fn(x) => f(x);
+    std::vector<std::unique_ptr<ExprAST>> args;
+    args.push_back(Var("x"));
+    auto call = std::make_unique<FunctionCallAST>(Var("f"), std::move(args), SourceLocation{});
+    std::vector<FunctionParameter> params(1);
+    params[0].name = "x";
+    const Type signature = Type::function({TypeKind::Float}, TypeKind::Float);
+    call->setSignature(signature);
+    auto f = Assign("f", std::make_unique<FunctionLiteralAST>(std::move(params), std::vector<CapturedVariable>{},
+                                                              std::move(call), true, SourceLocation{}));
+    f->setVariableType(signature);
+    ASSERT_NE(f->codegen(), nullptr);
+    std::string ir = finish();
+    const auto code = ir.find("define internal double @__fn_");
+    ASSERT_NE(code, std::string::npos);
+    EXPECT_EQ(ir.substr(code, ir.find("}", code) - code).find("@malloc"), std::string::npos);
 }
 
 TEST_F(TypedCodeGenTest, IfWithReturningBranchIsValid) {
@@ -486,8 +522,10 @@ TEST_F(TypedCodeGenTest, IfWithReturningBranchIsValid) {
 TEST_F(TypedCodeGenTest, ModulesShareOnlyExportedVariables) {
     // Module "a": export mut v = 1; hidden = 2;
     std::vector<std::unique_ptr<ASTNode>> a;
-    a.push_back(std::make_unique<ExportStmtAST>(ExportType::Assignment, std::vector<ExportedSymbol>{},
-                                                Assign("v", I(1), true), SourceLocation{}));
+    auto v = Assign("v", I(1), true);
+    *v->inCellFlag() = true;  // the type checker does this for an exported mut variable
+    a.push_back(std::make_unique<ExportStmtAST>(ExportType::Assignment, std::vector<ExportedSymbol>{}, std::move(v),
+                                                SourceLocation{}));
     a.push_back(Assign("hidden", I(2)));
     ProgramAST moduleA(std::move(a));
     moduleA.setModulePath("a");
@@ -507,8 +545,8 @@ TEST_F(TypedCodeGenTest, ModulesShareOnlyExportedVariables) {
     ASSERT_NE(moduleB.codegen(), nullptr);
 
     std::string ir = finish();
-    EXPECT_NE(ir.find("store i64 1, ptr %v_shared"), std::string::npos);
-    EXPECT_NE(ir.find("store i64 5, ptr %v_shared"), std::string::npos);
+    EXPECT_NE(ir.find("store i64 1, ptr %v_var"), std::string::npos);
+    EXPECT_NE(ir.find("store i64 5, ptr %v_var"), std::string::npos);
 }
 
 int main(int argc, char **argv) {

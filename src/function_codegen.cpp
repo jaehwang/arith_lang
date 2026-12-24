@@ -130,276 +130,148 @@ static std::vector<std::string> computeFreeVars(const FunctionLiteralAST* fn, Co
     return result;
 }
 
-// AIDEV-NOTE: Closure bundle encoding:
-// Each function value is a ptr to a 2-element i64 bundle:
-//   bundle[0] = LLVM function pointer (as i64)
-//   bundle[1] = env pointer (as i64, 0 = no captures)
-// The env is a heap-allocated array of 8-byte slots: N_free values, then N_mut i64 ptr values.
-//   env[0..N_free-1]       = immutable free var values, stored with the variable's own type
-//   env[N_free..N_free+N_mut-1] = mutable capture heap ptrs (i64/ptr, 8 bytes each)
-// All generated LLVM functions take an extra 'ptr env' as their LAST parameter.
-// At call site, the bundle is decoded to recover fn_ptr and env_ptr.
-//
-// Mutable captures: the variable itself lives in a malloc(8) heap slot (CodeGen::shareVariable).
-// The outer scope and every closure that captures it read and write that same slot.
+// AIDEV-NOTE: a function value is a closure object (specs/memory.md) with 8-byte payload fields:
+//   [0]                    code address
+//   [1 .. N_free]          values of the immutable free variables, stored with the variable's own type
+//   [N_free+1 ..]          cells of the mut() captures, shared with the outer scope and other closures
+// The code takes the closure itself as its LAST parameter. Captures are borrowed from it, and so is the function's own
+// name in a recursive function.
+namespace {
+struct Capture {
+    std::string name;
+    llvm::Type* type;   // of the variable
+    Type value_type;
+    llvm::Value* value; // the value, or the cell of a mut() capture
+    bool in_cell;
+    SourceLocation location;
+
+    bool isReference() const { return in_cell || value_type.isManaged(); }
+};
+
+// Drop function that releases the captured values and cells, or null if the closure has none to release
+llvm::Function* closureDrop(const std::string& name, const std::vector<Capture>& captures) {
+    if (std::none_of(captures.begin(), captures.end(), [](const Capture& c) { return c.isReference(); })) return nullptr;
+    auto* drop = memory_runtime::createDrop(name);
+    llvm::IRBuilder<> b(llvm::BasicBlock::Create(drop->getContext(), "entry", drop));
+    for (size_t i = 0; i < captures.size(); ++i) {
+        if (!captures[i].isReference()) continue;
+        auto* field = memory_runtime::payload(b, drop->getArg(0), i + 1);
+        memory_runtime::release(b, b.CreateLoad(b.getPtrTy(), field, captures[i].name));
+    }
+    b.CreateRetVoid();
+    return drop;
+}
+} // namespace
+
 llvm::Value* FunctionLiteralAST::codegen() {
     auto& cg = getCodeGen();
+    auto& builder = cg.getBuilder();
 
-    // Compute immutable free variables while still in the outer scope
-    auto freeVars = computeFreeVars(this, cg);
-
-    // Remove self-referential variable from freeVars: it won't be snapshotted (it's
-    // not in scope yet); instead a self-bundle will be reconstructed inside the body.
+    // The function's own name is no capture: in the body it stands for the closure that was called.
     // Take the name and clear it, or functions nested in the body would claim it as their own.
     const std::string selfRefVar = cg.getPendingSelfRefVar();
     cg.clearPendingSelfRefVar();
-    if (!selfRefVar.empty()) {
-        auto it = std::find(freeVars.begin(), freeVars.end(), selfRefVar);
-        if (it != freeVars.end()) freeVars.erase(it);
+
+    // Evaluate the captures in the outer scope; the closure owns a reference to each
+    std::vector<Capture> closed;
+    for (const auto& name : computeFreeVars(this, cg)) {
+        if (name == selfRefVar) continue;
+        auto* type = cg.getVariableType(name);
+        auto* value = builder.CreateLoad(type, cg.getVariable(name), name + "_snap");
+        closed.push_back({name, type, cg.getValueType(name), value, false, SourceLocation{}});
     }
-
-    int N_free = static_cast<int>(freeVars.size());
-    int N_mut  = static_cast<int>(captures.size());
-
-    // Snapshot current values of immutable free variables from the outer scope
-    std::vector<llvm::Value*> capturedValues;
-    capturedValues.reserve(N_free);
-    std::vector<Type> capturedValueTypes;
-    for (const auto& varName : freeVars) {
-        auto* val = cg.getBuilder().CreateLoad(
-            cg.getVariableType(varName), cg.getVariable(varName), varName + "_snap");
-        capturedValues.push_back(val);
-        capturedValueTypes.push_back(cg.getValueType(varName));
-        if (capturedValueTypes.back().isManaged()) memory_runtime::retain(cg.getBuilder(), val);
-    }
-
-    // Heap slots of the mutable captures, shared with the outer scope
-    std::vector<llvm::Value*> mutCapturedPtrs;
-    mutCapturedPtrs.reserve(N_mut);
-    std::vector<llvm::Type*> mutCapturedTypes;
-    mutCapturedTypes.reserve(N_mut);
-    std::vector<Type> mutCapturedValueTypes;
-    auto* mallocFn = cg.getMallocDeclaration();
     for (const auto& cap : captures) {
-        mutCapturedPtrs.push_back(cg.shareVariable(cap.name));
-        mutCapturedTypes.push_back(cg.getVariableType(cap.name));
-        mutCapturedValueTypes.push_back(cg.getValueType(cap.name));
+        closed.push_back({cap.name, cg.getVariableType(cap.name), cg.getValueType(cap.name), cg.getCell(cap.name), true,
+                          cap.location});
+    }
+    for (const auto& capture : closed) {
+        if (capture.isReference()) memory_runtime::retain(builder, capture.value);
     }
 
-    // Save current insert point to restore after inner function body generation
-    auto* savedBlock = cg.getBuilder().GetInsertBlock();
-
+    auto* savedBlock = builder.GetInsertBlock();
     auto* funcType = cg.toLLVMFunctionType(signature);
-
-    std::string fnName = "__fn_" + std::to_string(fnCounter++);
-    auto* func = llvm::Function::Create(
-        funcType, llvm::Function::InternalLinkage, fnName, cg.getModule());
-
-    // Name arguments
-    {
-        int i = 0;
-        for (auto& arg : func->args()) {
-            if (i < (int)params.size()) arg.setName(params[i++].name);
-            else arg.setName("env");
-        }
-    }
-
-    // Generate inner function body
-    auto* entryBB = llvm::BasicBlock::Create(cg.getContext(), "entry", func);
-    cg.getBuilder().SetInsertPoint(entryBB);
+    const std::string fnName = "__fn_" + std::to_string(fnCounter++);
+    auto* func = llvm::Function::Create(funcType, llvm::Function::InternalLinkage, fnName, cg.getModule());
+    auto* closureArg = func->getArg(params.size());
+    closureArg->setName("closure");
+    builder.SetInsertPoint(llvm::BasicBlock::Create(cg.getContext(), "entry", func));
 
     cg.enterScope(/*is_function=*/true);
 
-    // Declare user parameter allocas
-    {
-        int i = 0;
-        for (auto& arg : func->args()) {
-            if (i < (int)params.size()) {
-                auto* alloca = cg.declareVariable(params[i].name, params[i].is_mutable, params[i].location,
-                                                  arg.getType(), signature.params[i]);
-                cg.setInitStore(params[i].name, cg.getBuilder().CreateStore(&arg, alloca));
-                if (signature.params[i].isManaged() && !params[i].in_cell) cg.ownVariable(alloca);
-                ++i;
-            }
+    for (size_t i = 0; i < params.size(); ++i) {
+        func->getArg(i)->setName(params[i].name);
+        cg.defineVariable(params[i].name, params[i].is_mutable, params[i].location, func->getArg(i),
+                          signature.params[i], params[i].in_cell);
+    }
+    for (size_t i = 0; i < closed.size(); ++i) {
+        const auto& capture = closed[i];
+        auto* field = memory_runtime::payload(builder, closureArg, i + 1);
+        if (capture.in_cell) {
+            auto* cell = builder.CreateLoad(builder.getPtrTy(), field, capture.name + "_cell");
+            cg.bindCell(capture.name, cell, capture.type, capture.location, capture.value_type);
+        } else {
+            auto* value = builder.CreateLoad(capture.type, field, capture.name + "_cap");
+            builder.CreateStore(value, cg.declareVariable(capture.name, /*is_mutable=*/false, capture.location,
+                                                          capture.type, capture.value_type));
         }
     }
-
-    // Always get envArg (last function argument — always present in the signature).
-    // Needed for capture loading and for self-bundle reconstruction in recursive functions.
-    llvm::Value* envArg = nullptr;
-    {
-        int i = 0;
-        for (auto& arg : func->args()) {
-            if (i == (int)params.size()) { envArg = &arg; break; }
-            ++i;
-        }
-    }
-
-    // Load immutable captures from env and shadow outer scope vars with local allocas
-    if (N_free > 0 && envArg) {
-        for (int i = 0; i < N_free; ++i) {
-            auto* elemPtr = cg.getBuilder().CreateConstGEP1_64(
-                llvm::Type::getDoubleTy(cg.getContext()), envArg, i,
-                freeVars[i] + "_env_ptr");
-            auto* capVal = cg.getBuilder().CreateLoad(
-                capturedValues[i]->getType(), elemPtr, freeVars[i] + "_cap");
-            // Declare a local alloca with the same name, shadowing the outer scope. The closure owns the value.
-            auto* capAlloca = cg.declareVariable(freeVars[i], /*is_mutable=*/false, SourceLocation{},
-                                                  capVal->getType(), capturedValueTypes[i]);
-            cg.getBuilder().CreateStore(capVal, capAlloca);
-        }
-    }
-
-    // Load mutable capture heap ptrs from env and bind the names directly to the shared slots
-    if (N_mut > 0 && envArg) {
-        for (int j = 0; j < N_mut; ++j) {
-            const auto& cap = captures[j];
-            // env[N_free + j] stores the heap ptr as i64 (same 8-byte slot size as double)
-            auto* i64Slot = cg.getBuilder().CreateConstGEP1_64(
-                llvm::Type::getInt64Ty(cg.getContext()), envArg, N_free + j,
-                cap.name + "_heap_slot");
-            auto* heapPtrI64 = cg.getBuilder().CreateLoad(
-                llvm::Type::getInt64Ty(cg.getContext()), i64Slot, cap.name + "_heap_i64");
-            auto* heapPtr = cg.getBuilder().CreateIntToPtr(
-                heapPtrI64, llvm::PointerType::getUnqual(cg.getContext()), cap.name + "_heap_ptr");
-            cg.bindVariable(cap.name, heapPtr, mutCapturedTypes[j], /*is_mutable=*/true, cap.location,
-                            mutCapturedValueTypes[j]);
-        }
-    }
-
-    // AIDEV-NOTE: Self-referential (recursive) function support.
-    // If this function literal is being assigned to variable selfRefVar, we reconstruct
-    // the closure bundle for that variable inside the inner function body. This lets the
-    // body call itself by name without the outer variable having existed at closure creation
-    // time. The self-bundle is: {ptrtoint(func), ptrtoint(envArg)} — same fn_ptr, same env.
-    // Each recursive call gets its own self-bundle allocation at runtime (via malloc).
     if (!selfRefVar.empty()) {
-        auto* selfFnPtrI64 = cg.getBuilder().CreatePtrToInt(
-            func, llvm::Type::getInt64Ty(cg.getContext()), "self_fn_i64");
-        auto* selfEnvPtrI64 = envArg
-            ? cg.getBuilder().CreatePtrToInt(
-                  envArg, llvm::Type::getInt64Ty(cg.getContext()), "self_env_i64")
-            : llvm::ConstantInt::get(llvm::Type::getInt64Ty(cg.getContext()), 0);
-
-        auto* selfBundleMem = cg.getBuilder().CreateCall(
-            mallocFn,
-            {llvm::ConstantInt::get(llvm::Type::getInt64Ty(cg.getContext()), 16)},
-            "self_bundle");
-        cg.getBuilder().CreateStore(selfFnPtrI64, selfBundleMem);
-        auto* selfSlot1 = cg.getBuilder().CreateConstGEP1_64(
-            llvm::Type::getInt64Ty(cg.getContext()), selfBundleMem, 1, "self_bundle_slot1");
-        cg.getBuilder().CreateStore(selfEnvPtrI64, selfSlot1);
-
-        auto* selfAlloca = cg.declareVariable(selfRefVar, /*is_mutable=*/false, SourceLocation{},
-                                              selfBundleMem->getType(), signature);
-        cg.getBuilder().CreateStore(selfBundleMem, selfAlloca);
+        builder.CreateStore(closureArg, cg.declareVariable(selfRefVar, /*is_mutable=*/false, SourceLocation{},
+                                                           closureArg->getType(), signature));
     }
 
-    // Codegen the body
     llvm::Value* bodyVal = nullptr;
     if (is_expression_function) {
         auto* bodyExpr = dynamic_cast<ExprAST*>(body.get());
         if (bodyExpr) bodyVal = bodyExpr->codegen();
-        // The variable or element that was assigned and the caller now hold the same array
+        // The variable or element that was assigned and the caller now hold the same object
         const bool isAssignment = dynamic_cast<AssignmentExprAST*>(bodyExpr) || dynamic_cast<IndexAssignExprAST*>(bodyExpr);
-        if (bodyVal && isAssignment && signature.result->isManaged()) memory_runtime::retain(cg.getBuilder(), bodyVal);
+        if (bodyVal && isAssignment && signature.result->isManaged()) memory_runtime::retain(builder, bodyVal);
     } else {
         // Block-style: statements generate code; ReturnStmtAST emits ret directly
         body->codegen();
-        if (!cg.getBuilder().GetInsertBlock()->getTerminator()) {
+        if (!builder.GetInsertBlock()->getTerminator()) {
             cg.releaseFunction();
             // Fallthrough: implicit return of zero. The type checker allows it for numbers only;
             // for other results this block is unreachable.
-            cg.getBuilder().CreateRet(llvm::Constant::getNullValue(funcType->getReturnType()));
+            builder.CreateRet(llvm::Constant::getNullValue(funcType->getReturnType()));
         }
     }
 
     cg.exitScope();
 
-    if (bodyVal) {
-        cg.getBuilder().CreateRet(cg.promoteTo(bodyVal, funcType->getReturnType()));
+    if (bodyVal) builder.CreateRet(cg.promoteTo(bodyVal, funcType->getReturnType()));
+
+    // Build the closure in the outer function
+    builder.SetInsertPoint(savedBlock);
+    auto* closure = memory_runtime::allocate(builder, 8 * (closed.size() + 1), closureDrop("__drop" + fnName, closed),
+                                             "closure");
+    builder.CreateStore(func, memory_runtime::payload(builder, closure));
+    for (size_t i = 0; i < closed.size(); ++i) {
+        builder.CreateStore(closed[i].value, memory_runtime::payload(builder, closure, i + 1));
     }
-
-    // Restore the caller's insert point
-    cg.getBuilder().SetInsertPoint(savedBlock);
-
-    // --- Build closure bundle in the outer context ---
-
-    // Allocate env array on the heap: N_free values + N_mut i64 ptr values (8 bytes each)
-    int N_total = N_free + N_mut;
-    llvm::Value* envPtrI64;
-    if (N_total > 0) {
-        auto* envSize = llvm::ConstantInt::get(
-            llvm::Type::getInt64Ty(cg.getContext()),
-            static_cast<uint64_t>(N_total * 8));
-        auto* envMem = cg.getBuilder().CreateCall(mallocFn, {envSize}, "env_mem");
-
-        // Store immutable captured values at env[0..N_free-1]
-        for (int i = 0; i < N_free; ++i) {
-            auto* elemPtr = cg.getBuilder().CreateConstGEP1_64(
-                llvm::Type::getDoubleTy(cg.getContext()), envMem, i, "env_slot");
-            cg.getBuilder().CreateStore(capturedValues[i], elemPtr);
-        }
-
-        // Store mutable capture heap ptrs (as i64) at env[N_free..N_free+N_mut-1]
-        for (int j = 0; j < N_mut; ++j) {
-            auto* ptrAsI64 = cg.getBuilder().CreatePtrToInt(
-                mutCapturedPtrs[j], llvm::Type::getInt64Ty(cg.getContext()), "mut_ptr_i64");
-            auto* slot = cg.getBuilder().CreateConstGEP1_64(
-                llvm::Type::getInt64Ty(cg.getContext()), envMem, N_free + j, "mut_env_slot");
-            cg.getBuilder().CreateStore(ptrAsI64, slot);
-        }
-
-        envPtrI64 = cg.getBuilder().CreatePtrToInt(
-            envMem, llvm::Type::getInt64Ty(cg.getContext()), "env_ptr_i64");
-    } else {
-        envPtrI64 = llvm::ConstantInt::get(llvm::Type::getInt64Ty(cg.getContext()), 0);
-    }
-
-    // Malloc closure bundle: 2 x i64 = 16 bytes { fn_ptr_i64, env_ptr_i64 }
-    auto* bundleMem = cg.getBuilder().CreateCall(
-        mallocFn,
-        {llvm::ConstantInt::get(llvm::Type::getInt64Ty(cg.getContext()), 16)},
-        "closure_bundle");
-
-    // Store fn_ptr as i64 at bundle[0]
-    auto* fnPtrI64 = cg.getBuilder().CreatePtrToInt(
-        func, llvm::Type::getInt64Ty(cg.getContext()), "fn_ptr_i64");
-    cg.getBuilder().CreateStore(fnPtrI64, bundleMem);
-
-    // Store env_ptr as i64 at bundle[1]
-    auto* slot1 = cg.getBuilder().CreateConstGEP1_64(
-        llvm::Type::getInt64Ty(cg.getContext()), bundleMem, 1, "bundle_slot1");
-    cg.getBuilder().CreateStore(envPtrI64, slot1);
-
-    return bundleMem;
+    return closure;
 }
 
 llvm::Value* FunctionCallAST::codegen() {
     if (builtin != Builtin::None) return codegenArrayBuiltin(*this);
 
     auto& cg = getCodeGen();
+    auto& builder = cg.getBuilder();
 
-    // The callee is a pointer to its closure bundle
-    llvm::Value* bundle = callee->codegen();
-    if (!bundle) return nullptr;
-    if (!bundle->getType()->isPointerTy()) {
+    // AIDEV-NOTE: the function may replace the variable that holds the closure, so the call normally keeps a reference.
+    // A constant variable holds it until after the call, so the closure is borrowed. This is not only faster: a release
+    // after the call needs stack space in every frame and would reduce the depth of recursion.
+    auto* variable = dynamic_cast<VariableExprAST*>(callee.get());
+    const bool isBorrowed = variable && cg.isConstant(variable->getName());
+
+    llvm::Value* closure = isBorrowed ? cg.loadVariable(variable->getName(), variable->getNameLocation())
+                                      : callee->codegen();
+    if (!closure) return nullptr;
+    if (!closure->getType()->isPointerTy()) {
         throw std::runtime_error("called value is not a function");
     }
-
-    // Load fn_ptr_i64 from bundle[0], then convert to function pointer
-    auto* fnPtrI64 = cg.getBuilder().CreateLoad(
-        llvm::Type::getInt64Ty(cg.getContext()), bundle, "fn_ptr_i64");
-    auto* fnPtr = cg.getBuilder().CreateIntToPtr(
-        fnPtrI64, llvm::PointerType::getUnqual(cg.getContext()), "fn_ptr");
-
-    // Load env_ptr_i64 from bundle[1], convert to ptr
-    auto* slot1 = cg.getBuilder().CreateConstGEP1_64(
-        llvm::Type::getInt64Ty(cg.getContext()), bundle, 1, "bundle_slot1");
-    auto* envPtrI64 = cg.getBuilder().CreateLoad(
-        llvm::Type::getInt64Ty(cg.getContext()), slot1, "env_ptr_i64");
-    auto* envPtr = cg.getBuilder().CreateIntToPtr(
-        envPtrI64, llvm::PointerType::getUnqual(cg.getContext()), "env_ptr");
+    auto* code = builder.CreateLoad(builder.getPtrTy(), memory_runtime::payload(builder, closure), "code");
 
     // Codegen user arguments, widened to the parameter types
     auto* funcType = cg.toLLVMFunctionType(signature);
@@ -410,12 +282,11 @@ llvm::Value* FunctionCallAST::codegen() {
         if (!v) return nullptr;
         argValues.push_back(cg.promoteTo(v, funcType->getParamType(argValues.size())));
     }
-    argValues.push_back(envPtr);  // env pointer is the last argument
+    argValues.push_back(closure);
 
-    // The function releases its arguments. It may also replace the variable that held the closure, so this
-    // reference keeps the closure alive until the call returns.
-    auto* result = cg.getBuilder().CreateCall(funcType, fnPtr, argValues, "calltmp");
-    if (returnsOwned(*callee)) memory_runtime::release(cg.getBuilder(), bundle);
+    // The function releases its arguments
+    auto* result = builder.CreateCall(funcType, code, argValues, "calltmp");
+    if (!isBorrowed && returnsOwned(*callee)) memory_runtime::release(builder, closure);
     return result;
 }
 

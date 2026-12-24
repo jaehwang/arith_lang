@@ -33,8 +33,7 @@ struct Type {
     bool isArray() const { return kind == TypeKind::Array; }
     bool isFunction() const { return kind == TypeKind::Function; }
     // True if values are reference-counted objects (specs/memory.md)
-    // AIDEV-TODO: becomes isArray() || isFunction(); each part turns on its own kind until they are merged
-    bool isManaged() const { return isArray(); }
+    bool isManaged() const { return isArray() || isFunction(); }
     bool isNumeric() const { return kind <= TypeKind::Float; }
 
     // Function types match only when every parameter and the result match, array types when the elements do
