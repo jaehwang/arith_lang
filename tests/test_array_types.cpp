@@ -246,6 +246,30 @@ TEST(ArrayTypes, EmptyLiteralForReadOnlyVariable) {
     EXPECT_REJECTS("a = [1]; while (true) { a = []; }", "cannot infer the element type of an empty array");
 }
 
+// The scope of a function whose body fails must be closed before the assignment is checked further
+TEST(ArrayTypes, EmptyLiteralInsideFunctionValue) {
+    const std::string later = " c[0] = 2; push(c, 3);";
+    for (const std::string value : {"fn(mut x: [int]) => []", "[fn(mut x: [int]) => []]",
+                                    "fn(mut x: [int]) => fn(mut x: [int]) => []"}) {
+        const std::string assign = "x = " + value + ";";
+        const std::string immutable = "Cannot reassign to immutable variable 'x'";
+        EXPECT_REJECTS("x = [1]; " + assign, immutable);
+        EXPECT_REJECTS("x = [1]; mut c = [1]; " + assign + later, immutable);
+        EXPECT_REJECTS("mut c = [1]; if (true) { x = [1]; " + assign + later + " } else { }" + later, immutable);
+        EXPECT_REJECTS("f = fn(x: [int]) { mut c = [1]; " + assign + later + " }; mut c = [1];" + later,
+                       "Cannot reassign to immutable parameter 'x'");
+        // The only error is the one in the declaration of x
+        EXPECT_REJECTS("mut x = [1, \"x\"]; mut c = [1]; " + assign + later, "array elements have different types");
+        // A new variable and a mutable one still report the literal
+        EXPECT_REJECTS("mut c = [1]; " + assign + later, "cannot infer the element type");
+        EXPECT_REJECTS("mut x = [1]; mut c = [1]; " + assign + later, "cannot infer the element type");
+    }
+    // Returns belong to the function they are in
+    EXPECT_EQ(lastType("f = fn() -> [int] { mut c = [1]; return c; }; x = f();"), "[int]");
+    EXPECT_REJECTS("f = fn(p: [int]) -> [float] { p = fn(mut p: [int]) => []; return [1]; }; y = f([1])[0] + 1;",
+                   "Cannot reassign to immutable parameter 'p'");
+}
+
 TEST(ArrayTypes, ArrayTypesMatchExactly) {
     EXPECT_REJECTS("a = [1]; mut b: [float] = a;", "expected [float], found [int]");
     EXPECT_REJECTS("mut a = [1.5]; b = [1]; a = b;", "expected [float], found [int]");

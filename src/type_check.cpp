@@ -96,11 +96,25 @@ public:
         scopes.back()[name].is_broken = true;
     }
 
+    // Scopes and functions that are open at one moment
+    struct Position {
+        size_t scopeCount;
+        size_t functionCount;
+    };
+    Position position() const { return {scopes.size(), functionBases.size()}; }
+
+    // AIDEV-NOTE: an exception leaves the scopes and functions it passed through open. Every catch that
+    // continues checking must call this first, or names resolve to variables of a function that has ended.
+    void returnTo(const Position& p) {
+        scopes.resize(p.scopeCount);
+        functionBases.resize(p.functionCount);
+        returnStack.resize(p.functionCount);
+    }
+
     // Runs check. If it fails, records the error, leaves the scopes check entered and returns false.
     template <typename Check>
     bool guarded(Check check) {
-        const size_t scopeCount = scopes.size();
-        const size_t functionCount = functionBases.size();
+        const Position start = position();
         try {
             check();
             return true;
@@ -108,9 +122,7 @@ public:
             errors.add(e);
         } catch (const BrokenSymbolUse&) {
         }
-        scopes.resize(scopeCount);
-        functionBases.resize(functionCount);
-        returnStack.resize(functionCount);
+        returnTo(start);
         return false;
     }
 
@@ -713,9 +725,11 @@ void typeCheckNode(ASTNode* node, TypeEnv& env, const std::string& filename) {
             std::optional<Type> expected = assign->getDeclaredType();
             if (!isMutDecl && existing && existing->is_mutable && !isBrokenTarget) expected = existing->type;
             Type rhsType;
+            const TypeEnv::Position start = env.position();
             try {
                 rhsType = inferExprType(assign->getValue(), env, filename, asPointer(expected));
             } catch (const UnknownElementType&) {
+                env.returnTo(start);
                 if (isBrokenTarget) return;  // the declaration would have given the type
                 // If the variable cannot be assigned at all, the checks below report that instead
                 const bool isReadOnly = !isMutDecl && existing && !existing->is_mutable &&
