@@ -2,6 +2,7 @@
 
 # ArithLang 테스트 러너
 # .k 파일의 // EXPECTED: 주석에서 예상 결과를 읽어와서 실제 실행 결과와 비교
+# // EXPECTED_RUNTIME_ERROR: 주석이 있으면 실행 오류(종료 코드 1과 stderr 내용)를 확인
 
 # 색상 정의
 GREEN='\033[0;32m'
@@ -21,6 +22,44 @@ get_expected_result() {
     grep "^// EXPECTED:" "$k_file" | sed 's/^\/\/ EXPECTED: *//'
 }
 
+# 실행 오류 메시지를 추출하는 함수
+get_expected_runtime_error() {
+    grep "^// EXPECTED_RUNTIME_ERROR:" "$1" | sed 's/^\/\/ EXPECTED_RUNTIME_ERROR: *//'
+}
+
+# $1의 비어 있지 않은 모든 줄이 $2에 포함되는지 확인
+contains_all_lines() {
+    local line
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        printf '%s' "$2" | grep -Fq -- "$line" || return 1
+    done <<< "$1"
+}
+
+# 실행 오류로 끝나야 하는 테스트: 종료 코드 1, stderr에 모든 오류 줄, 오류 전 stdout은 EXPECTED와 일치
+check_runtime_error() {
+    local temp_ll="$1" expected="$2" expected_error="$3" result_file="$4"
+    local actual actual_error exit_code
+    actual=$(lli "$temp_ll" 2>"$temp_ll.stderr")
+    exit_code=$?
+    actual_error=$(cat "$temp_ll.stderr")
+
+    if [ $exit_code -eq 1 ] && [ "$actual" = "$expected" ] && contains_all_lines "$expected_error" "$actual_error"; then
+        echo -e "${GREEN}PASS${NC}"
+        echo PASS > "$result_file"
+        return
+    fi
+    echo -e "${RED}FAIL${NC} (expected a runtime error)"
+    echo "  Exit code: $exit_code (expected 1)"
+    echo "  Expected output: '$expected'"
+    echo "  Actual output:   '$actual'"
+    echo "  Expected stderr (subset):"
+    echo "$expected_error" | sed 's/^/    /'
+    echo "  Actual stderr:"
+    echo "$actual_error" | sed 's/^/    /'
+    echo FAIL > "$result_file"
+}
+
 # 테스트 실행 함수 (병렬 워커에서 실행됨)
 # 화면 출력은 stdout으로, 결과(PASS/FAIL)는 $result_file로 전달한다. SKIP이면 결과를 쓰지 않는다.
 run_test() {
@@ -33,8 +72,9 @@ run_test() {
     
     # Expected result 추출
     local expected=$(get_expected_result "$k_file")
+    local expected_error=$(get_expected_runtime_error "$k_file")
     
-    if [ -z "$expected" ]; then
+    if [ -z "$expected" ] && [ -z "$expected_error" ]; then
         echo -e "${BLUE}SKIP${NC} (no EXPECTED comment)"
         return
     fi
@@ -46,16 +86,9 @@ run_test() {
     
     if [ $compile_exit -ne 0 ]; then
         # 컴파일 실패: EXPECTED가 에러 메시지라면 stderr에 포함되는지 확인
-        if [ -n "$expected" ]; then
-            local ok=1
-            while IFS= read -r line; do
-                [ -z "$line" ] && continue
-                if ! printf '%s' "$compile_stderr" | grep -Fq "$line"; then
-                    ok=0
-                    break
-                fi
-            done <<< "$expected"
-            if [ $ok -eq 1 ]; then
+        # 실행 오류를 기대하는 테스트는 컴파일되어야 한다
+        if [ -z "$expected_error" ]; then
+            if contains_all_lines "$expected" "$compile_stderr"; then
                 echo -e "${GREEN}PASS${NC}"
                 echo PASS > "$result_file"
             else
@@ -68,10 +101,16 @@ run_test() {
             fi
             return
         else
-            echo -e "${RED}FAIL${NC} (compilation error)"
+            echo -e "${RED}FAIL${NC} (compilation error, expected a runtime error)"
+            echo "$compile_stderr" | sed 's/^/    /'
             echo FAIL > "$result_file"
             return
         fi
+    fi
+
+    if [ -n "$expected_error" ]; then
+        check_runtime_error "$temp_ll" "$expected" "$expected_error" "$result_file"
+        return
     fi
     
     # 실행 및 결과 캡처
@@ -152,7 +191,7 @@ for k_file in tests/k/*.k; do
 done
 
 export GREEN RED BLUE NC WORK_DIR
-export -f get_expected_result run_test run_job
+export -f get_expected_result get_expected_runtime_error contains_all_lines check_runtime_error run_test run_job
 if [ ${#FILES[@]} -gt 0 ]; then
     for i in "${!FILES[@]}"; do
         printf '%s:%s\0' "$i" "${FILES[$i]}"

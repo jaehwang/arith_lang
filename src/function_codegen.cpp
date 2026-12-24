@@ -1,4 +1,6 @@
 #include "function_ast.h"
+#include "array_ast.h"
+#include "array_runtime.h"
 #include "codegen.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/BasicBlock.h"
@@ -11,6 +13,8 @@
 
 // Forward declaration (defined in codegen.cpp)
 CodeGen& getCodeGen();
+// Defined in array_codegen.cpp
+llvm::Value* codegenArrayBuiltin(const FunctionCallAST& call);
 
 // Counter for generating unique function names
 static int fnCounter = 0;
@@ -144,10 +148,13 @@ llvm::Value* FunctionLiteralAST::codegen() {
     // Snapshot current values of immutable free variables from the outer scope
     std::vector<llvm::Value*> capturedValues;
     capturedValues.reserve(N_free);
+    std::vector<bool> capturedIsArray;
     for (const auto& varName : freeVars) {
         auto* val = cg.getBuilder().CreateLoad(
             cg.getVariableType(varName), cg.getVariable(varName), varName + "_snap");
         capturedValues.push_back(val);
+        capturedIsArray.push_back(cg.isArrayVariable(varName));
+        if (capturedIsArray.back()) array_runtime::markShared(val);
     }
 
     // Heap slots of the mutable captures, shared with the outer scope
@@ -155,10 +162,12 @@ llvm::Value* FunctionLiteralAST::codegen() {
     mutCapturedPtrs.reserve(N_mut);
     std::vector<llvm::Type*> mutCapturedTypes;
     mutCapturedTypes.reserve(N_mut);
+    std::vector<bool> mutCapturedIsArray;
     auto* mallocFn = cg.getMallocDeclaration();
     for (const auto& cap : captures) {
         mutCapturedPtrs.push_back(cg.shareVariable(cap.name));
         mutCapturedTypes.push_back(cg.getVariableType(cap.name));
+        mutCapturedIsArray.push_back(cg.isArrayVariable(cap.name));
     }
 
     // Save current insert point to restore after inner function body generation
@@ -191,7 +200,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
         for (auto& arg : func->args()) {
             if (i < (int)params.size()) {
                 auto* alloca = cg.declareVariable(params[i].name, params[i].is_mutable, params[i].location,
-                                                  arg.getType());
+                                                  arg.getType(), signature.params[i].isArray());
                 cg.setInitStore(params[i].name, cg.getBuilder().CreateStore(&arg, alloca));
                 ++i;
             }
@@ -219,7 +228,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
                 capturedValues[i]->getType(), elemPtr, freeVars[i] + "_cap");
             // Declare a local alloca with the same name, shadowing the outer scope
             auto* capAlloca = cg.declareVariable(freeVars[i], /*is_mutable=*/false, SourceLocation{},
-                                                  capVal->getType());
+                                                  capVal->getType(), capturedIsArray[i]);
             cg.getBuilder().CreateStore(capVal, capAlloca);
         }
     }
@@ -236,7 +245,8 @@ llvm::Value* FunctionLiteralAST::codegen() {
                 llvm::Type::getInt64Ty(cg.getContext()), i64Slot, cap.name + "_heap_i64");
             auto* heapPtr = cg.getBuilder().CreateIntToPtr(
                 heapPtrI64, llvm::PointerType::getUnqual(cg.getContext()), cap.name + "_heap_ptr");
-            cg.bindVariable(cap.name, heapPtr, mutCapturedTypes[j], /*is_mutable=*/true, cap.location);
+            cg.bindVariable(cap.name, heapPtr, mutCapturedTypes[j], /*is_mutable=*/true, cap.location,
+                            mutCapturedIsArray[j]);
         }
     }
 
@@ -273,6 +283,9 @@ llvm::Value* FunctionLiteralAST::codegen() {
     if (is_expression_function) {
         auto* bodyExpr = dynamic_cast<ExprAST*>(body.get());
         if (bodyExpr) bodyVal = bodyExpr->codegen();
+        // The variable or element that was assigned and the caller now hold the same array
+        const bool isAssignment = dynamic_cast<AssignmentExprAST*>(bodyExpr) || dynamic_cast<IndexAssignExprAST*>(bodyExpr);
+        if (bodyVal && isAssignment && signature.result->isArray()) array_runtime::markShared(bodyVal);
     } else {
         // Block-style: statements generate code; ReturnStmtAST emits ret directly
         body->codegen();
@@ -345,6 +358,8 @@ llvm::Value* FunctionLiteralAST::codegen() {
 }
 
 llvm::Value* FunctionCallAST::codegen() {
+    if (builtin != Builtin::None) return codegenArrayBuiltin(*this);
+
     auto& cg = getCodeGen();
 
     // The callee is a pointer to its closure bundle

@@ -25,6 +25,7 @@ private:
                 bool is_initialized;
                 SourceLocation declaration_site;
                 int scope_level;
+            bool is_array;             // ptr values do not tell arrays from strings and functions
 
                 Symbol() = default;
             Symbol(const std::string& n,
@@ -33,9 +34,10 @@ private:
                              bool mut = false,
                              bool init = true,
                              SourceLocation loc = {},
-                             int scope = 0)
+                             int scope = 0,
+                             bool array = false)
                 : name(n), storage(a), type(t), is_mutable(mut), is_initialized(init),
-                            declaration_site(loc), scope_level(scope) {}
+                            declaration_site(loc), scope_level(scope), is_array(array) {}
         };
 
         // Stack of scopes (innermost at back)
@@ -66,10 +68,13 @@ public:
     // Declare variable with explicit mutability and location; type defaults to double (Float)
     llvm::AllocaInst* declareVariable(const std::string& name, bool is_mutable,
                                       const SourceLocation& loc = SourceLocation{},
-                                      llvm::Type* type = nullptr);
+                                      llvm::Type* type = nullptr, bool is_array = false);
     // Lookup variable storage from innermost scope outward
     llvm::Value* getVariable(const std::string& name);
     llvm::Type* getVariableType(const std::string& name) const;
+    bool isArrayVariable(const std::string& name) const;
+    // Current value of a variable. AIDEV-NOTE: a caller that keeps an array it loads must mark it as shared.
+    llvm::Value* loadVariable(const std::string& name, const SourceLocation& loc);
     // Remember the store that initializes a variable declared in the current scope
     void setInitStore(const std::string& name, llvm::Instruction* store);
     // AIDEV-NOTE: moves a mutable variable to the heap so a closure can outlive its frame. The slot
@@ -77,7 +82,7 @@ public:
     llvm::Value* shareVariable(const std::string& name);
     // Bind name in the current scope to storage that already exists (a captured heap slot)
     void bindVariable(const std::string& name, llvm::Value* storage, llvm::Type* type, bool is_mutable,
-                      const SourceLocation& loc);
+                      const SourceLocation& loc, bool is_array);
     // AIDEV-NOTE: an import is bound to the storage of the exported variable, so modules share its value.
     // The type checker validates names and mutability first; unknown names here are internal errors.
     void exportVariable(const std::string& modulePath, const std::string& name, const std::string& publicName);
@@ -110,7 +115,7 @@ public:
     llvm::Function* getMallocDeclaration();
 
     // AIDEV-NOTE: Value types are identified by LLVM type:
-    // i64=Int, double=Float, i1=Bool, ptr=String or function value (the type checker tells them apart).
+    // i64=Int, double=Float, i1=Bool, ptr=String, array or function value (the type checker tells them apart).
     // Conversions throw std::runtime_error for non-numeric (ptr) values.
     llvm::Value* toInt(llvm::Value* v);    // Bool: 0/1, Float: truncate toward zero (saturating)
     llvm::Value* toFloat(llvm::Value* v);  // Bool: 0.0/1.0

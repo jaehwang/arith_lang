@@ -1,4 +1,5 @@
 #include "codegen.h"
+#include "array_runtime.h"
 #include "ast.h"
 #include "function_ast.h"
 #include "lexer.h"
@@ -32,7 +33,7 @@ llvm::AllocaInst* CodeGen::createVariable(const std::string& name) {
 
 llvm::AllocaInst* CodeGen::declareVariable(const std::string& name, bool is_mutable,
                                            const SourceLocation& loc,
-                                           llvm::Type* type) {
+                                           llvm::Type* type, bool is_array) {
     if (!type) type = llvm::Type::getDoubleTy(*context);
     // Ensure we have a valid insertion point and function (unit tests may call without setup)
     llvm::Function* function = nullptr;
@@ -54,7 +55,7 @@ llvm::AllocaInst* CodeGen::declareVariable(const std::string& name, bool is_muta
     llvm::IRBuilder<> tmpB(&function->getEntryBlock(), function->getEntryBlock().begin());
     llvm::AllocaInst* alloca = tmpB.CreateAlloca(type, nullptr, name);
     int scope_level = static_cast<int>(scopes.size()) - 1;
-    scopes.back()[name] = Symbol{name, alloca, type, is_mutable, true, loc, scope_level};
+    scopes.back()[name] = Symbol{name, alloca, type, is_mutable, true, loc, scope_level, is_array};
     return alloca;
 }
 
@@ -77,6 +78,18 @@ llvm::Type* CodeGen::getVariableType(const std::string& name) const {
     return s ? s->type : nullptr;
 }
 
+bool CodeGen::isArrayVariable(const std::string& name) const {
+    auto* s = lookupNearestSymbol(name);
+    return s && s->is_array;
+}
+
+llvm::Value* CodeGen::loadVariable(const std::string& name, const SourceLocation& loc) {
+    auto* s = lookupNearestSymbol(name);
+    // Propagate as ParseError with identifier location for better diagnostics
+    if (!s) throw ParseError("cannot find value '" + name + "' in this scope", loc);
+    return builder->CreateLoad(s->type, s->storage, name);
+}
+
 void CodeGen::setInitStore(const std::string& name, llvm::Instruction* store) {
     scopes.back().at(name).initStore = store;
 }
@@ -97,9 +110,9 @@ llvm::Value* CodeGen::shareVariable(const std::string& name) {
 }
 
 void CodeGen::bindVariable(const std::string& name, llvm::Value* storage, llvm::Type* type,
-                           bool is_mutable, const SourceLocation& loc) {
+                           bool is_mutable, const SourceLocation& loc, bool is_array) {
     int scope_level = static_cast<int>(scopes.size()) - 1;
-    scopes.back()[name] = Symbol{name, storage, type, is_mutable, true, loc, scope_level};
+    scopes.back()[name] = Symbol{name, storage, type, is_mutable, true, loc, scope_level, is_array};
 }
 
 void CodeGen::exportVariable(const std::string& modulePath, const std::string& name,
@@ -119,7 +132,7 @@ void CodeGen::importVariable(const std::string& modulePath, const std::string& p
     if (it == exports.end()) {
         throw std::runtime_error("'" + publicName + "' is not exported by module '" + modulePath + "'");
     }
-    bindVariable(localName, it->second.storage, it->second.type, is_mutable, loc);
+    bindVariable(localName, it->second.storage, it->second.type, is_mutable, loc, it->second.is_array);
 }
 
 void CodeGen::enterScope() {
@@ -296,12 +309,9 @@ llvm::Value* TypeCastExprAST::codegen() {
 }
 
 llvm::Value* VariableExprAST::codegen() {
-    llvm::Value* storage = codeGenInstance->getVariable(name);
-    if (!storage) {
-    // Propagate as ParseError with identifier location for better diagnostics
-    throw ParseError("cannot find value '" + name + "' in this scope", name_location);
-    }
-    return codeGenInstance->getBuilder().CreateLoad(codeGenInstance->getVariableType(name), storage, name);
+    llvm::Value* value = codeGenInstance->loadVariable(name, name_location);
+    if (codeGenInstance->isArrayVariable(name)) array_runtime::markShared(value);
+    return value;
 }
 
 llvm::Value* StringLiteralAST::codegen() {
@@ -385,11 +395,16 @@ llvm::Value* AssignmentExprAST::codegen() {
     // Determine how to handle binding based on mutability and scope
     const bool isMutDecl = is_mutable_declaration;
     llvm::Value* target = nullptr;
+    auto declare = [&] {
+        auto* type = variable_type ? codeGenInstance->toLLVMType(*variable_type) : val->getType();
+        return codeGenInstance->declareVariable(
+            varName, isMutDecl, SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, type,
+            variable_type && variable_type->isArray());
+    };
 
     if (isMutDecl) {
         // Explicit mutable declaration: always create a new alloca in current scope
-        target = codeGenInstance->declareVariable(varName, /*is_mutable=*/true,
-                        SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, val->getType());
+        target = declare();
     } else {
         // No 'mut'
         if (codeGenInstance->hasCurrentSymbol(varName) && codeGenInstance->isCurrentSymbolMutable(varName)) {
@@ -397,15 +412,13 @@ llvm::Value* AssignmentExprAST::codegen() {
             target = codeGenInstance->getCurrentAlloca(varName);
         } else if (codeGenInstance->hasCurrentSymbol(varName)) {
             // Shadowing: new immutable binding (redeclare in current scope)
-            target = codeGenInstance->declareVariable(varName, /*is_mutable=*/false,
-                            SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, val->getType());
+            target = declare();
         } else {
             // Not present in current scope. If outer mutable exists, mutate it; otherwise, shadow with new immutable.
             if (codeGenInstance->hasNearestSymbol(varName) && codeGenInstance->isNearestSymbolMutable(varName)) {
                 target = codeGenInstance->getNearestAlloca(varName);
             } else {
-                target = codeGenInstance->declareVariable(varName, /*is_mutable=*/false,
-                                SourceLocation{codeGenInstance->getModule().getSourceFileName(), 1, 1}, val->getType());
+                target = declare();
             }
         }
     }
