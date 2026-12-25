@@ -40,7 +40,8 @@ std::string run(Emit emit) {
     FILE* pipe = popen((std::string(LLI_EXECUTABLE) + " " + path + " 2>&1").c_str(), "r");
     std::array<char, 256> buffer;
     while (fgets(buffer.data(), buffer.size(), pipe)) output += buffer.data();
-    output += "exit " + std::to_string(WEXITSTATUS(pclose(pipe)));
+    const int status = pclose(pipe);  // the macro of macOS takes the address of its argument
+    output += "exit " + std::to_string(WEXITSTATUS(status));
     std::remove(path.c_str());
     return output;
 }
