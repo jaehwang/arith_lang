@@ -3,9 +3,10 @@
 ## Overview
 ArithLang is an LLVM-based arithmetic expression compiler that transforms simple mathematical expressions and basic programming constructs into executable machine code. This is a learning/demonstration project showcasing compiler construction using modern C++ and LLVM infrastructure.
 
-**Direction (2026-12-25)**: grow into a small general-purpose language. The first goal is that command-line tools can be
-written in ArithLang alone and shipped as executables. The stages and their order are in the roadmap in `suggest.md`.
-The code should stay readable enough to learn from.
+**Direction (2026-12-25)**: a small general-purpose language in which AI agents write the code quickly and people verify it
+quickly. People read only the promises of a function (name, types, contracts, examples, effects), not its body. The
+compiler and its tools check that the body keeps the promises. First milestone: a command-line tool written by an AI,
+approved by reading its promises, and shipped as an executable. The stages are in the roadmap in `suggest.md`.
 
 ## Core Requirements
 
@@ -37,10 +38,15 @@ The code should stay readable enough to learn from.
 
 ### Planned (roadmap in `suggest.md`)
 - Basic operators and control flow (`%`, `&&`, `||`, `!`, `break`, `continue`, `if` without `else`)
+- Contracts (`requires`, `ensures`) and examples that the compiler runs
+- Records of which promises a person has confirmed, kept outside the source
+- Declared effects (`uses`), including which paths a program may access
+- Verification levels, random and mutation testing, and `arithc review`, which shows only changed promises
 - Strings built at run time
 - C runtime library, executables, file and standard input/output, command-line arguments
 - Structures, enums with `match`, generics, maps
 - Networking (TCP)
+- Automatic proofs of contracts
 - After the roadmap: standard library, C function calls, optimization passes, tooling, concurrency
 
 ### Out of Scope

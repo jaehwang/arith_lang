@@ -12,9 +12,13 @@ The ArithLang compiler has **FULLY ACHIEVED** first-class functions and lexical 
 - **✅ 37/37 Integration Tests**: All tests passing including all 6 function integration tests
 - **✅ 11/11 Unit Test Suites**: All unit tests passing including FunctionParserTests
 
-## Update (2026-12-25): Roadmap to a General-Purpose Language **LATEST**
+## Update (2026-12-25): Roadmap to a Language That AI Writes and People Verify **LATEST**
 
-- Decision: ArithLang grows from a teaching project into a small general-purpose language. Roadmap: `suggest.md`
+- Decision: ArithLang grows from a teaching project into a small general-purpose language. AI agents write the code;
+  people read only the promises (types, contracts, examples, effects), not the bodies. Roadmap: `suggest.md`
+- An AI may write the promises, but a person confirms that public ones match the intent. Confirmations live outside the
+  source and lapse when the promise changes. Mutation results and surprising cases are clues, not proof of intent
+- Contracts, effects and the review tool (stages 2 to 4) come before strings and I/O, to test the idea early
 - Next: stage 1, basic operators and control flow. Nothing of the roadmap is implemented yet
 - Write a specification in `specs/` before each stage
 

@@ -1,5 +1,12 @@
 # Product Context: ArithLang
 
+## Direction (2026-12-25)
+AI agents will write most code, faster than people can read it. ArithLang should let a person verify such code by reading
+only the promises of its functions, while the compiler checks the bodies. The compiler cannot tell whether a promise
+matches what the person wanted, so a person confirms the promises of public functions. When a design choice trades the comfort of the
+writer for the certainty of the reader, choose the reader: an AI does not mind typing more. Roadmap: `suggest.md`.
+The sections below describe the original teaching goal, which still applies to the code of the compiler.
+
 ## Problem Statement
 Traditional programming education often glosses over how high-level code becomes executable machine instructions. Students learn syntax and algorithms but miss the crucial transformation process that makes their code run on actual hardware.
 
