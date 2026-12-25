@@ -24,7 +24,7 @@ build_native() {
         "$OPT" -mtriple="$TRIPLE" -passes='forceattrs,asan' -force-attribute=sanitize_address "$exe.main.ll" \
             -o "$exe.bc" &&
         "$LLC" -mtriple="$TRIPLE" -filetype=obj -relocation-model=pic "$exe.bc" -o "$exe.o" &&
-        clang -fsanitize=address "$exe.o" "$WORK_DIR/wrapper.o" -o "$exe"
+        "$CLANG" -fsanitize=address "$exe.o" "$WORK_DIR/wrapper.o" -o "$exe"
 }
 
 # 결과를 $1.result에 쓴다: PASS, FAIL 또는 SKIP
@@ -117,14 +117,20 @@ EOF
 
 cd "$(dirname "$0")" || exit 1
 
-command -v clang > /dev/null || die "clang not found. It is needed to link programs with AddressSanitizer."
-command -v lli > /dev/null || die "lli not found. Please install LLVM tools."
+# CMake가 찾은 lli를 먼저 쓴다
+LLI="${LLI:-$(sed -n 's/^LLI_EXECUTABLE:[^=]*=//p' build/CMakeCache.txt 2> /dev/null)}"
+LLI="${LLI:-lli}"
+command -v "$LLI" > /dev/null || die "lli not found. Please install LLVM tools."
 # 다른 버전의 도구는 이 IR을 읽지 못할 수 있으므로 lli와 같은 폴더의 것을 쓴다
-LLVM_DIR=$(dirname "$(readlink -f "$(command -v lli)")")
+LLVM_DIR=$(dirname "$(readlink -f "$(command -v "$LLI")")")
 OPT="$LLVM_DIR/opt"
 LLC="$LLVM_DIR/llc"
 [ -x "$OPT" ] || die "$OPT not found. The opt of the same LLVM as lli is needed."
 [ -x "$LLC" ] || die "$LLC not found. The llc of the same LLVM as lli is needed."
+# AIDEV-NOTE: opt가 넣는 검사 코드와 clang의 ASan 런타임은 버전이 맞아야 한다. Apple clang의 런타임은 맞지 않는다.
+CLANG="$LLVM_DIR/clang"
+[ -x "$CLANG" ] || CLANG=clang
+command -v "$CLANG" > /dev/null || die "clang not found. It is needed to link programs with AddressSanitizer."
 TRIPLE=$("$LLC" --version | sed -n 's/^ *Default target: *//p')
 [ -n "$TRIPLE" ] || die "$LLC does not report its default target."
 
@@ -151,7 +157,7 @@ int main(int argc, char** argv) {
     return result;
 }
 EOF
-clang -O0 -c "$WORK_DIR/wrapper.c" -o "$WORK_DIR/wrapper.o" || die "clang cannot compile a C file."
+"$CLANG" -O0 -c "$WORK_DIR/wrapper.c" -o "$WORK_DIR/wrapper.o" || die "clang cannot compile a C file."
 self_check
 
 JOBS="${JOBS:-4}"
@@ -163,7 +169,7 @@ for k_file in "${FILES[@]}"; do
     [ -f "$k_file" ] || die "$k_file not found."
 done
 
-export GREEN RED BLUE NC WORK_DIR OPT LLC TRIPLE
+export GREEN RED BLUE NC WORK_DIR OPT LLC CLANG TRIPLE
 export -f build_native finish run_test run_job
 for i in "${!FILES[@]}"; do
     printf '%s:%s\0' "$i" "${FILES[$i]}"

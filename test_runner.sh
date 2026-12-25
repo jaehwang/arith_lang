@@ -4,6 +4,10 @@
 # .k 파일의 // EXPECTED: 주석에서 예상 결과를 읽어와서 실제 실행 결과와 비교
 # // EXPECTED_RUNTIME_ERROR: 주석이 있으면 실행 오류(종료 코드 1과 stderr 내용)를 확인
 
+# 다른 버전의 lli는 이 IR을 읽지 못할 수 있으므로 CMake가 찾은 것을 먼저 쓴다
+LLI="${LLI:-$(sed -n 's/^LLI_EXECUTABLE:[^=]*=//p' build/CMakeCache.txt 2>/dev/null)}"
+LLI="${LLI:-lli}"
+
 # 색상 정의
 GREEN='\033[0;32m'
 RED='\033[0;31m'
@@ -40,7 +44,7 @@ contains_all_lines() {
 check_runtime_error() {
     local temp_ll="$1" expected="$2" expected_error="$3" result_file="$4"
     local actual actual_error exit_code
-    actual=$(lli "$temp_ll" 2>"$temp_ll.stderr")
+    actual=$("$LLI" "$temp_ll" 2>"$temp_ll.stderr")
     exit_code=$?
     actual_error=$(cat "$temp_ll.stderr")
 
@@ -123,7 +127,7 @@ run_test() {
     # 실행 및 결과 캡처
     # AIDEV-NOTE: local 선언과 대입을 분리해야 $?가 lli의 종료 코드를 담는다
     local actual
-    actual=$(lli "$temp_ll" 2>/dev/null)
+    actual=$("$LLI" "$temp_ll" 2>/dev/null)
     local exit_code=$?
     
     # 실행 오류 확인
@@ -160,7 +164,7 @@ echo "===================="
 # 빌드 확인
 if [ ! -f "./build/arithc" ]; then
     echo -e "${RED}Error: ./build/arithc not found. Please build the project first.${NC}"
-    echo "Run: mkdir -p build && cd build && cmake .. && make"
+    echo "Run: cmake -S . -B build && cmake --build build"
     exit 1
 fi
 
@@ -173,7 +177,7 @@ if [ -n "$NEWER_SOURCE" ]; then
 fi
 
 # lli 명령어 확인
-if ! command -v lli &> /dev/null; then
+if ! command -v "$LLI" &> /dev/null; then
     echo -e "${RED}Error: lli not found. Please install LLVM tools.${NC}"
     exit 1
 fi
@@ -197,7 +201,7 @@ for k_file in tests/k/*.k; do
     [ -f "$k_file" ] && FILES+=("$k_file")
 done
 
-export GREEN RED BLUE NC WORK_DIR
+export GREEN RED BLUE NC WORK_DIR LLI
 export -f get_expected_result get_expected_runtime_error contains_all_lines check_runtime_error run_test run_job
 if [ ${#FILES[@]} -gt 0 ]; then
     for i in "${!FILES[@]}"; do

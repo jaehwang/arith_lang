@@ -4,6 +4,7 @@
 #include "ast.h"
 #include "function_ast.h"
 #include "codegen.h"
+#include "llvm_compat.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/IR/Constants.h"
 
@@ -18,6 +19,23 @@ protected:
     void TearDown() override {
     }
 };
+
+// Unfinished blocks are the case where LLVM versions differ (llvm_compat.h)
+TEST_F(CodeGenTest, IsTerminatedOnlyAfterTerminator) {
+    llvm::LLVMContext context;
+    llvm::Module module("test_module_terminated", context);
+    llvm::IRBuilder<> builder(context);
+    auto* func = llvm::Function::Create(llvm::FunctionType::get(builder.getVoidTy(), false),
+                                        llvm::Function::ExternalLinkage, "test_func", &module);
+    auto* block = llvm::BasicBlock::Create(context, "entry", func);
+    builder.SetInsertPoint(block);
+
+    EXPECT_FALSE(isTerminated(*block));
+    builder.CreateAlloca(builder.getInt64Ty());
+    EXPECT_FALSE(isTerminated(*block));
+    builder.CreateRetVoid();
+    EXPECT_TRUE(isTerminated(*block));
+}
 
 TEST_F(CodeGenTest, NumberExpressionCodegen) {
     initializeCodeGen("test_module_num");

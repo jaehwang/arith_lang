@@ -5,7 +5,12 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(LLVM REQUIRED CONFIG)
+# Homebrew does not link LLVM into its prefix, so name its folders. LLVM_DIR still takes precedence.
+find_package(LLVM REQUIRED CONFIG HINTS /opt/homebrew/opt/llvm /usr/local/opt/llvm)
+# Differences between versions are handled in include/llvm_compat.h
+if(LLVM_VERSION_MAJOR LESS 20)
+  message(FATAL_ERROR "LLVM 20 or later is required, but found ${LLVM_PACKAGE_VERSION} in ${LLVM_DIR}")
+endif()
 
 # Download and build Google Test
 include(FetchContent)

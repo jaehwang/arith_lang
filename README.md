@@ -194,7 +194,7 @@ ArithLang의 상세한 아키텍처 정보는 [memory-bank/systemPatterns.md](me
 
 ## 의존성
 
-- LLVM 16+ (개발 헤더 포함)
+- LLVM 20 이상 (개발 헤더 포함)
 - CMake 3.16+
 - C++17 호환 컴파일러
 
@@ -202,8 +202,9 @@ ArithLang의 상세한 아키텍처 정보는 [memory-bank/systemPatterns.md](me
 
 ```bash
 brew install llvm
-export LLVM_DIR=$(brew --prefix llvm)/lib/cmake/llvm
 ```
+
+CMake가 Homebrew의 `llvm`을 자동으로 찾습니다. 다른 위치의 LLVM을 쓰려면 `cmake -DLLVM_DIR=<경로>/lib/cmake/llvm ..`로 지정합니다.
 
 ### Ubuntu/Debian에서 LLVM 설치
 

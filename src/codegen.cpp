@@ -3,6 +3,7 @@
 #include "ast.h"
 #include "function_ast.h"
 #include "lexer.h"
+#include "llvm_compat.h"
 #include "memory_runtime.h"
 #include "parser.h" // for ParseError
 #include "llvm/IR/Type.h"
@@ -171,7 +172,7 @@ void CodeGen::enterScope(bool is_function) {
 
 void CodeGen::exitScope() {
     auto* block = builder->GetInsertBlock();
-    if (block && !block->getTerminator()) releaseAll(ownedScopes.back().references);
+    if (block && !isTerminated(*block)) releaseAll(ownedScopes.back().references);
     scopes.pop_back();
     ownedScopes.pop_back();
     if (scopes.empty()) {
@@ -663,7 +664,7 @@ llvm::Value* IfStmtAST::codegen() {
     
     // AIDEV-NOTE: a branch that already returned must not reach mergeBB or its PHI
     thenBB = codeGenInstance->getBuilder().GetInsertBlock();
-    const bool thenFallsThrough = !thenBB->getTerminator();
+    const bool thenFallsThrough = !isTerminated(*thenBB);
     if (thenFallsThrough) {
         thenV = statementValueAsFloat(thenV);
         codeGenInstance->getBuilder().CreateBr(mergeBB);
@@ -682,7 +683,7 @@ llvm::Value* IfStmtAST::codegen() {
     }
     
     elseBB = codeGenInstance->getBuilder().GetInsertBlock();
-    const bool elseFallsThrough = !elseBB->getTerminator();
+    const bool elseFallsThrough = !isTerminated(*elseBB);
     if (elseFallsThrough) {
         elseV = statementValueAsFloat(elseV);
         codeGenInstance->getBuilder().CreateBr(mergeBB);
@@ -734,7 +735,7 @@ llvm::Value* WhileStmtAST::codegen() {
     if (!bodyV) return nullptr;
     
     // Jump back to condition unless the body already returned
-    if (!codeGenInstance->getBuilder().GetInsertBlock()->getTerminator()) {
+    if (!isTerminated(*codeGenInstance->getBuilder().GetInsertBlock())) {
         codeGenInstance->getBuilder().CreateBr(condBB);
     }
     
@@ -755,7 +756,7 @@ llvm::Value* BlockAST::codegen() {
         if (!lastValue) return nullptr;
         discardResult(stmt.get(), lastValue);
         // Stop emitting into this block if it was already terminated (e.g. by return)
-        if (codeGenInstance->getBuilder().GetInsertBlock()->getTerminator()) {
+        if (isTerminated(*codeGenInstance->getBuilder().GetInsertBlock())) {
             break;
         }
     }

@@ -10,7 +10,8 @@
 
 ### Development Environment
 - **Compiler**: Requires C++17 compatible compiler (GCC 7+, Clang 5+, MSVC 2017+)
-- **LLVM Version**: Compatible with LLVM 10+ (tested configurations)
+- **LLVM Version**: LLVM 20 or later, checked by CMake (tested with 23.1.8). Version differences belong in
+  `include/llvm_compat.h`; the test scripts use the `lli` that CMake found
 - **Build System**: CMake 3.16 minimum
 - **Platform**: Cross-platform (Linux, macOS, Windows)
 

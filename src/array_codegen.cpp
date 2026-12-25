@@ -2,6 +2,7 @@
 #include "array_runtime.h"
 #include "codegen.h"
 #include "function_ast.h"
+#include "llvm_compat.h"
 #include "memory_runtime.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
@@ -168,7 +169,7 @@ llvm::Value* ForStmtAST::codegen() {
     cg.exitScope();
 
     // Next element, unless the body already returned
-    if (!builder.GetInsertBlock()->getTerminator()) {
+    if (!isTerminated(*builder.GetInsertBlock())) {
         index->addIncoming(builder.CreateAdd(index, builder.getInt64(1)), builder.GetInsertBlock());
         builder.CreateBr(condBB);
     }

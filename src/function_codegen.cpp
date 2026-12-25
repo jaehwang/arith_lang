@@ -1,6 +1,7 @@
 #include "function_ast.h"
 #include "array_ast.h"
 #include "codegen.h"
+#include "llvm_compat.h"
 #include "memory_runtime.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/BasicBlock.h"
@@ -230,7 +231,7 @@ llvm::Value* FunctionLiteralAST::codegen() {
     } else {
         // Block-style: statements generate code; ReturnStmtAST emits ret directly
         body->codegen();
-        if (!builder.GetInsertBlock()->getTerminator()) {
+        if (!isTerminated(*builder.GetInsertBlock())) {
             cg.releaseFunction();
             // Fallthrough: implicit return of zero. The type checker allows it for numbers only;
             // for other results this block is unreachable.
