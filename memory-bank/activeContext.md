@@ -12,7 +12,13 @@ The ArithLang compiler has **FULLY ACHIEVED** first-class functions and lexical 
 - **✅ 37/37 Integration Tests**: All tests passing including all 6 function integration tests
 - **✅ 11/11 Unit Test Suites**: All unit tests passing including FunctionParserTests
 
-## Update (2026-12-24): Memory Release ✅ **LATEST**
+## Update (2026-12-25): Roadmap to a General-Purpose Language **LATEST**
+
+- Decision: ArithLang grows from a teaching project into a small general-purpose language. Roadmap: `suggest.md`
+- Next: stage 1, basic operators and control flow. Nothing of the roadmap is implemented yet
+- Write a specification in `specs/` before each stage
+
+## Update (2026-12-24): Memory Release ✅
 
 - Arrays, closures and shared variables (cells) are reference counted. Rules, especially who owns a reference: `specs/memory.md`
 - `src/memory_runtime.cpp` emits `__retain` and `__release`; `CodeGen` scopes own references (`own`, `ownVariable`)
